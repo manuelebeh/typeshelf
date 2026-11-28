@@ -39,6 +39,7 @@ import { closestFace, oneLine, selectionCSS } from "./design";
 import { hydrateIcons, icon } from "./icons";
 import { dateLocale, N_, setLanguage, t, tn, translateStatic, type Language } from "./i18n";
 import { timed } from "./perf";
+import { VirtualList } from "./virtual";
 import { fileName, selectByRule, selectionImpact, versionNumber, type SelectRule } from "./insights";
 import { matchesRule, parseRule, type Rule } from "./rules";
 import { GLYPH_GROUPS, LANGUAGES, specimen } from "./samples";
@@ -704,7 +705,7 @@ function showInLibrary(name: string) {
   $<HTMLInputElement>("#search").value = "";
   render();
   selectFamily(fam.key);
-  $("#family-list").querySelector<HTMLElement>(".selected")?.scrollIntoView({ block: "center" });
+  revealSelected("center");
 }
 
 function sidebarTitle(): string {
@@ -1334,6 +1335,7 @@ function drawList() {
   $(".list-pane").classList.toggle("is-insights", isInsights());
   $("#family-list").classList.toggle("insights", isInsights());
   renderDesignBar();
+  if (isInsights() || isGoogle()) familyList.stop();
   if (isInsights()) return renderInsights();
   renderFilterBar();
   if (isGoogle()) return renderGoogleList();
@@ -1347,6 +1349,7 @@ function drawList() {
   list.style.setProperty("--preview-size", `${state.previewSize}px`);
   list.classList.toggle("rows", settings.view === "rows");
   const empty = (html: string) => {
+    familyList.stop();
     list.classList.add("is-empty");
     list.innerHTML = `<div class="empty">${html}</div>`;
   };
@@ -1366,7 +1369,44 @@ function drawList() {
 
   list.classList.remove("is-empty");
   updateDesignContext();
-  list.innerHTML = settings.view === "rows" ? renderTable(families) : families.map(renderCard).join("");
+  showFamilies(families);
+}
+
+/** A card, or in the table view a family row or one of its styles. */
+interface ListItem {
+  fam: Family;
+  face?: Face;
+}
+
+const familyList = new VirtualList($("#family-list"));
+let listItems: ListItem[] = [];
+
+const CARD_MIN_WIDTH = 290;
+const CARD_GAP = 14;
+
+function showFamilies(families: Family[]) {
+  const rows = settings.view === "rows";
+  listItems = rows
+    ? families.flatMap((fam) => (state.expanded.has(fam.key) ? [{ fam }, ...fam.faces.map((face) => ({ fam, face }))] : [{ fam }]))
+    : families.map((fam) => ({ fam }));
+  const items = listItems;
+  const html = ({ fam, face }: ListItem) => (!rows ? renderCard(fam) : face ? renderFaceRow(fam, face) : renderRow(fam));
+  familyList.show({
+    count: items.length,
+    items: (from, to) => items.slice(from, to).map(html).join(""),
+    columns: rows ? () => 1 : (width) => Math.max(1, Math.floor((width + CARD_GAP) / (CARD_MIN_WIDTH + CARD_GAP))),
+    gap: rows ? 0 : CARD_GAP,
+    wrapClass: rows ? "table" : "",
+    itemsClass: rows ? "" : "cards",
+    head: rows ? tableHead() : undefined,
+  });
+}
+
+/** Brings the selected family on screen. */
+function revealSelected(block: "nearest" | "center") {
+  if (!familyList.active) return $("#family-list").querySelector<HTMLElement>(".selected")?.scrollIntoView({ block });
+  const index = listItems.findIndex((item) => !item.face && item.fam.key === state.selected);
+  if (index >= 0) familyList.reveal(index, block);
 }
 
 const previewObserver =
@@ -1712,9 +1752,9 @@ function renderCard(fam: Family): string {
   </div>`;
 }
 
-function renderTable(families: Family[]): string {
+function tableHead(): string {
   const arrow = (sort: Sort, desc?: Sort) => (state.sort === sort ? " ↑" : desc && state.sort === desc ? " ↓" : "");
-  const head = `<div class="t-head">
+  return `<div class="t-head">
     <span></span><span></span>
     <span>${t("Preview")}</span>
     <button type="button" data-sort="name">${t("Name")}${arrow("name", "name-desc")}</button>
@@ -1723,11 +1763,13 @@ function renderTable(families: Family[]): string {
     <button type="button" data-sort="recent">${t("Added")}${arrow("recent")}</button>
     <span></span>
   </div>`;
-  const rows = families.map((fam) => {
-    const act = activation(fam);
-    const open = state.expanded.has(fam.key);
-    const many = fam.faces.length > 1;
-    const row = `<div class="t-row${fam.key === state.selected ? " selected" : ""}${act === "missing" ? " missing" : ""}" data-family="${esc(fam.key)}" draggable="true">
+}
+
+function renderRow(fam: Family): string {
+  const act = activation(fam);
+  const open = state.expanded.has(fam.key);
+  const many = fam.faces.length > 1;
+  return `<div class="t-row${fam.key === state.selected ? " selected" : ""}${act === "missing" ? " missing" : ""}" data-family="${esc(fam.key)}" draggable="true">
       <span>${many ? `<button class="chevron${open ? " open" : ""}" data-action="expand" aria-label="${esc(t("Show the styles"))}">${icon("chevron", 14)}</button>` : ""}</span>
       <span class="dot ${act}" title="${esc(activationLabels()[act])}"></span>
       <span class="t-preview" style="${previewStyle(cardFace(fam))}">${esc(previewTextOf(fam.name))}</span>
@@ -1737,12 +1779,10 @@ function renderTable(families: Family[]): string {
       <span class="muted">${dateOf(addedAt(fam))}</span>
       <span class="t-center">${statusControl(fam, act)}</span>
     </div>`;
-    if (!open) return row;
-    return (
-      row +
-      fam.faces
-        .map(
-          (f) => `<div class="t-row t-face" data-family="${esc(fam.key)}" data-face="${esc(f.id)}">
+}
+
+function renderFaceRow(fam: Family, f: Face): string {
+  return `<div class="t-row t-face" data-family="${esc(fam.key)}" data-face="${esc(f.id)}">
         <span></span><span></span>
         <span class="t-preview" style="${previewStyle(f)}">${esc(previewTextOf(f.fullName))}</span>
         <span class="t-name">${esc(f.style)} <span class="muted">· ${f.weight}${f.italic ? ` · ${t("italic")}` : ""}</span></span>
@@ -1750,12 +1790,7 @@ function renderTable(families: Family[]): string {
         <span class="muted">${formatOf(f.path)}</span>
         <span class="muted">${dateOf(f.addedAt)}</span>
         <span></span>
-      </div>`,
-        )
-        .join("")
-    );
-  });
-  return `<div class="table">${head}${rows.join("")}</div>`;
+      </div>`;
 }
 
 function chips(fam: Family): string {
@@ -1768,13 +1803,11 @@ function chips(fam: Family): string {
 function refreshPreviews() {
   const list = $("#family-list");
   list.style.setProperty("--preview-size", `${state.previewSize}px`);
-  list.querySelectorAll<HTMLElement>(".preview, .t-preview").forEach((el) => {
-    const row = el.closest<HTMLElement>("[data-family]")!;
-    if (row.dataset.gfamily) return void (el.textContent = state.previewText || row.dataset.gfamily);
-    const fam = familyByKey(row.dataset.family!);
-    const face = row.dataset.face ? fam?.faces.find((f) => f.id === row.dataset.face) : null;
-    el.textContent = previewTextOf(face?.fullName || fam?.name || "");
-  });
+  if (familyList.active) familyList.redraw();
+  else
+    list.querySelectorAll<HTMLElement>("[data-gfamily] .preview, [data-gfamily] .t-preview").forEach((el) => {
+      el.textContent = state.previewText || el.closest<HTMLElement>("[data-gfamily]")!.dataset.gfamily!;
+    });
   $("#preview-size-label").textContent = String(state.previewSize);
   if (state.selected?.startsWith("g:") || state.tab === "styles" || state.tab === "features" || state.tab === "axes") renderDetail();
 }
@@ -2634,7 +2667,7 @@ function wire() {
   });
   list.addEventListener("keydown", (e) => {
     if (isInsights()) return;
-    const columns = settings.view === "rows" ? 1 : getComputedStyle(list).gridTemplateColumns.split(" ").length;
+    const columns = settings.view === "rows" ? 1 : familyList.active ? familyList.columns : getComputedStyle(list).gridTemplateColumns.split(" ").length;
     const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: columns, ArrowUp: -columns }[e.key];
     if (!step) return;
     e.preventDefault();
@@ -2647,7 +2680,7 @@ function wire() {
     const next = keys[i < 0 ? 0 : Math.max(0, Math.min(keys.length - 1, i + step))];
     if (next) {
       selectFamily(next);
-      list.querySelector<HTMLElement>(".selected")?.scrollIntoView({ block: "nearest" });
+      revealSelected("nearest");
     }
   });
 
