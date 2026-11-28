@@ -502,6 +502,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn finds_the_faces_of_the_families_asked_for() {
+        let shared = Shared::new();
+        let styled = |id: &str, ps_name: &str, family: &str| {
+            let mut op = face(id, ps_name);
+            if let Op::FaceAdd(data) = &mut op {
+                data.family = family.into();
+            }
+            op
+        };
+        shared.write(
+            "a",
+            &[(1, 10, styled("1", "A-Regular", "A")), (2, 11, styled("2", "A-Bold", "A")), (3, 12, styled("3", "B-Regular", "B"))],
+        );
+        let library = shared.open("c");
+        let ids = |families: &[&str]| {
+            let families: Vec<String> = families.iter().map(|f| f.to_string()).collect();
+            let mut ids: Vec<String> = library.lock().faces_of_families(&families).unwrap().into_iter().map(|f| f.id).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids(&["A"]), ["1", "2"]);
+        // Asked twice, listed once; an unknown name adds nothing.
+        assert_eq!(ids(&["B", "A", "B", "missing"]), ["1", "2", "3"]);
+        assert!(ids(&[]).is_empty());
+    }
+
+    #[test]
     fn delete_wins_over_concurrent_edit() {
         let shared = Shared::new();
         shared.write(
