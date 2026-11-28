@@ -1,7 +1,7 @@
 //! Font file parsing (portable: relies on ttf-parser, not on the OS font stack).
 
 use crate::model::{Axis, Face, FaceDetails};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -292,31 +292,90 @@ pub fn supports(path: &Path, index: u32, samples: &[String]) -> Result<Vec<bool>
     Ok(samples.iter().map(|text| text.chars().filter(|c| c.is_alphanumeric()).all(|c| face.glyph_index(c).is_some())).collect())
 }
 
-/// Every installed copy of every face, including several files carrying the same font.
-pub fn scan_system_all() -> Vec<Face> {
-    let mut faces = Vec::new();
-    for file in font_files(&system_font_dirs()) {
-        // Links Typeshelf itself creates on Linux are library fonts, not system ones.
-        if file.components().any(|c| c.as_os_str().to_string_lossy().starts_with("typeshelf")) {
-            continue;
-        }
+/// Runs `work` on every item over the available cores; results come in the order of the items.
+pub fn parallel_map<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+    let size = items.len().div_ceil(workers).max(1);
+    std::thread::scope(|scope| {
+        let work = &work;
+        let handles: Vec<_> = items.chunks(size).map(|chunk| scope.spawn(move || chunk.iter().map(work).collect::<Vec<_>>())).collect();
+        handles.into_iter().flat_map(|h| h.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
+    })
+}
+
+/// What a scan found in one system font file, and the state of the file it was found in.
+#[derive(Debug, Clone)]
+pub struct CachedFile {
+    /// Modification time in nanoseconds.
+    pub modified: i64,
+    pub size: u64,
+    pub faces: Vec<Face>,
+}
+
+/// File path → what the previous scan found there.
+pub type ScanCache = HashMap<String, CachedFile>;
+
+pub struct SystemFonts {
+    /// Every installed copy of every face, including several files carrying the same font.
+    pub faces: Vec<Face>,
+    /// Files that had to be read, to add to the cache.
+    pub read: ScanCache,
+    /// Cached files that no longer exist.
+    pub gone: Vec<String>,
+}
+
+/// Scans the OS font folders, reusing what `cache` knows about the files that did not change.
+pub fn scan_system(cache: ScanCache) -> SystemFonts {
+    let mut files = font_files(&system_font_dirs());
+    // Links Typeshelf itself creates on Linux are library fonts, not system ones.
+    files.retain(|file| !file.components().any(|c| c.as_os_str().to_string_lossy().starts_with("typeshelf")));
+    scan_files(&files, cache)
+}
+
+fn scan_files(files: &[PathBuf], mut cache: ScanCache) -> SystemFonts {
+    // For each file: its cache key, its state, and what the cache still holds for it.
+    let found: Vec<_> = files
+        .iter()
+        .map(|file| {
+            let key = file.to_string_lossy().into_owned();
+            let (modified, size) = file_state(file);
+            let entry = cache.remove(&key);
+            let cached = entry.is_some();
+            let known = entry.filter(|c| c.modified == modified && c.size == size);
+            (file, key, modified, size, cached, known)
+        })
+        .collect();
+    let scans = parallel_map(&found, |(file, _, modified, _, _, known)| match known {
+        Some(_) => None,
         // System fonts carry their file date, shown as "added" in the interface.
-        let modified = fs::metadata(&file)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_secs() as i64);
-        let Ok(scanned) = scan(&file, modified) else { continue };
-        for mut face in scanned {
+        None => scan(file, modified / 1_000_000_000).ok(),
+    });
+
+    let mut result = SystemFonts { faces: Vec::new(), read: ScanCache::new(), gone: Vec::new() };
+    for ((file, key, modified, size, cached, known), scanned) in found.into_iter().zip(scans) {
+        if let Some(known) = known {
+            result.faces.extend(known.faces);
+        } else if let Some(mut faces) = scanned {
             // macOS hides its UI fonts behind a leading dot (".SF NS", …).
-            if face.family.starts_with('.') {
-                continue;
+            faces.retain(|f| !f.family.starts_with('.'));
+            for face in &mut faces {
+                face.id = system_face_id(file, face.face_index);
             }
-            face.id = system_face_id(&file, face.face_index);
-            faces.push(face);
+            result.faces.extend(faces.iter().cloned());
+            result.read.insert(key, CachedFile { modified, size, faces });
+        } else if cached {
+            // Unreadable now: forget what it held before.
+            result.gone.push(key);
         }
     }
-    faces
+    result.gone.extend(cache.into_keys());
+    result
+}
+
+fn file_state(file: &Path) -> (i64, u64) {
+    let Ok(meta) = fs::metadata(file) else { return (0, 0) };
+    let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    (modified.map_or(0, |d| d.as_nanos() as i64), meta.len())
 }
 
 /// One face per PostScript name, the first copy found.
@@ -410,17 +469,68 @@ mod tests {
             return;
         }
         let started = std::time::Instant::now();
-        let all = scan_system_all();
-        let faces = unique_faces(&all);
+        let first = scan_system(ScanCache::new());
+        let all = &first.faces;
+        let faces = unique_faces(all);
         eprintln!("{} system styles ({} copies) in {:?}", faces.len(), all.len(), started.elapsed());
         assert!(all.len() >= faces.len());
         assert!(!faces.is_empty());
         assert!(faces.iter().all(|f| f.id.starts_with("sys-") && !f.family.starts_with('.')));
         let unique: HashSet<_> = faces.iter().map(|f| &f.ps_name).collect();
         assert_eq!(unique.len(), faces.len(), "noms PostScript en double");
-        // Ids are stable between scans.
-        let again = unique_faces(&scan_system_all());
-        assert_eq!(faces.first().map(|f| &f.id), again.first().map(|f| &f.id));
+        // Ids are stable between scans, and a second scan reads no file again.
+        let started = std::time::Instant::now();
+        let again = scan_system(first.read);
+        eprintln!("from the cache in {:?}", started.elapsed());
+        assert!(again.read.is_empty() && again.gone.is_empty());
+        let ids = |faces: &[Face]| faces.iter().map(|f| f.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(all), ids(&again.faces));
+    }
+
+    #[test]
+    fn maps_in_parallel_in_order() {
+        let items: Vec<usize> = (0..1000).collect();
+        assert_eq!(parallel_map(&items, |n| n * 2), (0..2000).step_by(2).collect::<Vec<_>>());
+        assert!(parallel_map(&[] as &[usize], |n| *n).is_empty());
+    }
+
+    #[test]
+    fn rescans_only_the_files_that_changed() {
+        let Some(source) = system_font(&[
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "C:\\Windows\\Fonts\\arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]) else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("typeshelf-scan-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let files = [dir.join("one.ttf"), dir.join("two.ttf")];
+        for file in &files {
+            fs::copy(&source, file).unwrap();
+        }
+        let keys = files.each_ref().map(|f| f.to_string_lossy().into_owned());
+
+        let first = scan_files(&files, ScanCache::new());
+        assert_eq!((first.faces.len(), first.read.len()), (2, 2));
+
+        // Unchanged files come from the cache, even with what the file itself does not say.
+        let mut cache = first.read.clone();
+        cache.get_mut(&keys[0]).unwrap().faces[0].family = "From the cache".into();
+        let second = scan_files(&files, cache);
+        assert!(second.read.is_empty());
+        assert_eq!(second.faces[0].family, "From the cache");
+
+        // A file of another size is read again; a deleted one leaves the cache.
+        let mut data = fs::read(&files[0]).unwrap();
+        data.push(0);
+        fs::write(&files[0], data).unwrap();
+        fs::remove_file(&files[1]).unwrap();
+        let third = scan_files(&files[..1], first.read);
+        assert_eq!(third.read.keys().collect::<Vec<_>>(), [&keys[0]]);
+        assert_eq!(third.gone, [keys[1].clone()]);
+        assert_eq!(third.faces.len(), 1);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

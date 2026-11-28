@@ -127,7 +127,8 @@ impl Db {
     }
 
     pub fn faces_of_families(&self, families: &[String]) -> R<Vec<Face>> {
-        Ok(self.faces()?.into_iter().filter(|f| families.contains(&f.family)).collect())
+        let wanted: HashSet<&str> = families.iter().map(String::as_str).collect();
+        Ok(self.faces()?.into_iter().filter(|f| wanted.contains(f.family.as_str())).collect())
     }
 
     pub fn path_in_use(&self, path: &str) -> R<bool> {
