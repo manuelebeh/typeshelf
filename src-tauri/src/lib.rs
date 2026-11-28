@@ -884,6 +884,38 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// Files are read in parallel: what is kept still follows their order.
+    #[test]
+    fn imports_files_in_order() {
+        let candidates = [
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "C:\\Windows\\Fonts\\arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ];
+        let Some(font) = candidates.iter().map(PathBuf::from).find(|p| p.exists()) else {
+            return;
+        };
+        let root = temp_root("order");
+        let state = AppState::for_tests(&root);
+        let source = root.join("source");
+        fs::create_dir_all(&source).unwrap();
+        let files = ["first.ttf", "broken.ttf", "again.ttf"].map(|name| source.join(name));
+        fs::copy(&font, &files[0]).unwrap();
+        fs::write(&files[1], b"not a font").unwrap();
+        fs::copy(&font, &files[2]).unwrap();
+
+        let paths = files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+        let summary = import_blocking(&state, paths, false).unwrap();
+        assert_eq!((summary.imported, summary.skipped, summary.failures), (1, 1, vec!["broken.ttf".to_string()]));
+        let mut library = library_blocking(&state).unwrap();
+        assert_eq!(library.faces[0].path, files[0].to_string_lossy());
+        assert!(library.faces[0].available);
+        fs::remove_file(&files[0]).unwrap();
+        mark_available(&mut library.faces);
+        assert!(!library.faces[0].available);
+        let _ = fs::remove_dir_all(root);
+    }
+
     /// Imports the fonts listed in TYPESHELF_TEST_FONTS (a folder) into a throwaway
     /// library, then activates and deactivates one of them for real.
     #[test]
