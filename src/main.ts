@@ -23,6 +23,7 @@ import {
   emptyFilter,
   filterCount as countFilters,
   matchesSearch,
+  searchText,
   parseQuery,
   passesFilter,
   sameRange,
@@ -60,6 +61,10 @@ interface Family {
   starred: boolean;
   variable: boolean;
   classification: string;
+  /** The latest import among its styles. */
+  addedAt: number;
+  /** See `searchText`. */
+  search: string;
 }
 
 type Activation = "inactive" | "temporary" | "persistent" | "mixed" | "system" | "missing";
@@ -297,6 +302,37 @@ function cssFont(face: Face): string {
 
 // ------------------------------------------------------------------ derived data
 
+const byName = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+
+// Derived from the families and the library: filled again by every rebuild.
+const familiesByKey = new Map<string, Family>();
+const activations = new Map<Family, Activation>();
+const collectionMembers = new Map<string, Set<string>>();
+const tagMembers = new Map<string, Set<string>>();
+/** Sidebar key → number of families, counted when first shown. */
+const counts = new Map<string, number>();
+
+function indexLookups() {
+  familiesByKey.clear();
+  for (const fam of state.families) familiesByKey.set(fam.key, fam);
+  activations.clear();
+  counts.clear();
+  collectionMembers.clear();
+  for (const [id, faces] of Object.entries(state.lib?.membership ?? {})) collectionMembers.set(id, new Set(faces));
+  tagMembers.clear();
+  for (const [id, faces] of Object.entries(state.lib?.tagMembership ?? {})) tagMembers.set(id, new Set(faces));
+}
+
+function countOf(key: string): number {
+  let count = counts.get(key);
+  if (count === undefined) {
+    count = 0;
+    for (const fam of state.families) if (matches(fam, key)) count++;
+    counts.set(key, count);
+  }
+  return count;
+}
+
 /** Library faces plus installed fonts not yet recorded in the library, grouped by family. */
 function rebuild() {
   timed("rebuild", indexFamilies);
@@ -334,9 +370,12 @@ function indexFamilies() {
         starred: faces.some((f) => f.starred),
         variable: faces.some((f) => f.variable),
         classification: rep.classification,
+        addedAt: faces.reduce((latest, f) => Math.max(latest, f.addedAt), 0),
+        search: searchText(faces),
       };
     })
-    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }));
+    .sort((a, b) => byName.compare(a.name, b.name));
+  indexLookups();
   state.featureCounts = new Map();
   for (const fam of state.families) {
     for (const tag of new Set(fam.faces.flatMap((f) => f.features))) {
@@ -347,6 +386,12 @@ function indexFamilies() {
 }
 
 function activation(family: Family): Activation {
+  let act = activations.get(family);
+  if (!act) activations.set(family, (act = activationOf(family)));
+  return act;
+}
+
+function activationOf(family: Family): Activation {
   if (!family.paths.length) return "missing";
   const own = family.paths.filter((p) => !state.systemPaths.has(p));
   if (!own.length) return "system";
@@ -373,7 +418,6 @@ function missingLabel(fam: Family): string {
 }
 
 const isActive = (f: Family) => !["inactive", "missing"].includes(activation(f));
-const addedAt = (f: Family) => Math.max(...f.faces.map((x) => x.addedAt));
 
 function matches(family: Family, key: string): boolean {
   switch (key) {
@@ -392,12 +436,12 @@ function matches(family: Family, key: string): boolean {
     case "starred":
       return family.starred;
     case "recent":
-      return !family.system && addedAt(family) > Date.now() / 1000 - 30 * 86400;
+      return !family.system && family.addedAt > Date.now() / 1000 - 30 * 86400;
   }
   if (key.startsWith("class:")) return family.classification === key.slice(6);
   if (key.startsWith("col:")) {
-    const members = new Set(state.lib?.membership[key.slice(4)] ?? []);
-    return family.faces.some((f) => members.has(f.id));
+    const members = collectionMembers.get(key.slice(4));
+    return !!members && family.faces.some((f) => members.has(f.id));
   }
   if (key.startsWith("tag:")) return hasTag(family, key.slice(4));
   if (key.startsWith("set:")) return inSmartSet(family, key.slice(4));
@@ -415,7 +459,7 @@ const smartSet = (id: string) => state.lib?.smartSets.find((s) => s.id === id);
 function inSmartSet(family: Family, id: string): boolean {
   const set = smartSet(id);
   const query = set && queryOf(set);
-  return !!query && matches(family, query.scope) && passes(family, query.filter) && matchesSearch(family.faces, query.search);
+  return !!query && matches(family, query.scope) && passes(family, query.filter) && matchesSearch(family.search, query.search);
 }
 
 const facts = (family: Family) => ({ faces: family.faces, starred: family.starred, active: isActive(family) });
@@ -434,8 +478,8 @@ function hasTag(family: Family, id: string): boolean {
     const rule = ruleOf(tag.rule);
     return !!rule && matchesRule(rule, facts(family));
   }
-  const members = state.lib?.tagMembership[id] ?? [];
-  return family.faces.some((f) => members.includes(f.id));
+  const members = tagMembers.get(id);
+  return !!members && family.faces.some((f) => members.has(f.id));
 }
 
 const tagsOf = (family: Family) => (state.lib?.tags ?? []).filter((t) => hasTag(family, t.id));
@@ -449,15 +493,16 @@ const passes = (fam: Family, filter: Filter) => passesFilter(filter, fam, (statu
 
 function visibleFamilies(): Family[] {
   const list = state.families.filter(
-    (fam) => matches(fam, state.sidebar) && passes(fam, state.filter) && matchesSearch(fam.faces, state.search),
+    (fam) => matches(fam, state.sidebar) && passes(fam, state.filter) && matchesSearch(fam.search, state.search),
   );
-  if (state.sort === "name-desc") list.sort((a, b) => b.name.localeCompare(a.name, undefined, { sensitivity: "base", numeric: true }));
-  else if (state.sort === "recent") list.sort((a, b) => addedAt(b) - addedAt(a));
+  // The families are already in name order.
+  if (state.sort === "name-desc") list.reverse();
+  else if (state.sort === "recent") list.sort((a, b) => b.addedAt - a.addedAt);
   else if (state.sort === "styles") list.sort((a, b) => b.faces.length - a.faces.length);
   return list;
 }
 
-const familyByKey = (key: string | null) => state.families.find((f) => f.key === key) ?? null;
+const familyByKey = (key: string | null) => (key === null ? null : (familiesByKey.get(key) ?? null));
 const familiesInCollection = (id: string) => state.families.filter((f) => matches(f, `col:${id}`));
 const familiesWithTag = (id: string) => state.families.filter((f) => hasTag(f, id));
 const familiesInSet = (id: string) => state.families.filter((f) => inSmartSet(f, id));
@@ -1131,7 +1176,7 @@ function renderSidebar() {
   const count = (key: string): number | string => {
     if (key === "insights") return state.insights?.groups.length || "";
     if (key === "google") return state.google ? googleBase().length : state.googleLoading ? "…" : "";
-    return state.systemLoading && (key === "system" || key === "all") ? "…" : state.families.filter((f) => matches(f, key)).length;
+    return state.systemLoading && (key === "system" || key === "all") ? "…" : countOf(key);
   };
   const item = (key: string, label: string, glyph: string, extra = "") =>
     `<button class="nav-item${state.sidebar === key ? " selected" : ""}" data-nav="${esc(key)}" ${extra}>
@@ -1141,7 +1186,7 @@ function renderSidebar() {
   const section = (label: string, action = "") => `<div class="nav-section"><span>${esc(label)}</span>${action}</div>`;
 
   const classes = Object.entries(classLabels())
-    .filter(([k]) => state.families.some((f) => matches(f, `class:${k}`)))
+    .filter(([k]) => countOf(`class:${k}`))
     .map(([k, label]) => item(`class:${k}`, label, icon("shapes")))
     .join("");
 
@@ -1776,7 +1821,7 @@ function renderRow(fam: Family): string {
       <span class="t-name">${esc(fam.name)}${many ? ` <span class="muted">(${fam.faces.length})</span>` : ""} ${currentPill(fam)} ${chips(fam)}</span>
       <span class="t-center">${starButton(fam)}</span>
       <span class="muted">${formatOf(fam.rep.path)}</span>
-      <span class="muted">${dateOf(addedAt(fam))}</span>
+      <span class="muted">${dateOf(fam.addedAt)}</span>
       <span class="t-center">${statusControl(fam, act)}</span>
     </div>`;
 }
@@ -1823,9 +1868,17 @@ function updateDesignContext() {
   if (!state.design) return;
   const font = state.design.selection.font;
   designContext = {
-    reference: state.families.flatMap((f) => f.faces).find((f) => f.psName === font) ?? null,
+    reference: findFace(font),
     card: getComputedStyle(document.documentElement).getPropertyValue("--card").trim(),
   };
+}
+
+function findFace(psName: string | null): Face | null {
+  for (const fam of state.families) {
+    const face = fam.faces.find((f) => f.psName === psName);
+    if (face) return face;
+  }
+  return null;
 }
 
 /** The style a family is applied with: the one picked, else the closest to the document's. */
@@ -2842,9 +2895,14 @@ function wire() {
     target.nextElementSibling!.textContent = String(Math.round(+target.value * 10) / 10);
   });
 
+  // One redraw per frame: typing never waits behind the list.
+  let searchFrame = 0;
   $<HTMLInputElement>("#search").addEventListener("input", (e) => {
     state.search = (e.target as HTMLInputElement).value;
-    renderList();
+    searchFrame ||= requestAnimationFrame(() => {
+      searchFrame = 0;
+      renderList();
+    });
   });
   $<HTMLInputElement>("#preview-text").addEventListener("input", (e) => {
     state.previewText = (e.target as HTMLInputElement).value;
