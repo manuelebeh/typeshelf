@@ -38,6 +38,7 @@ import {
 import { closestFace, oneLine, selectionCSS } from "./design";
 import { hydrateIcons, icon } from "./icons";
 import { dateLocale, N_, setLanguage, t, tn, translateStatic, type Language } from "./i18n";
+import { timed } from "./perf";
 import { fileName, selectByRule, selectionImpact, versionNumber, type SelectRule } from "./insights";
 import { matchesRule, parseRule, type Rule } from "./rules";
 import { GLYPH_GROUPS, LANGUAGES, specimen } from "./samples";
@@ -297,6 +298,10 @@ function cssFont(face: Face): string {
 
 /** Library faces plus installed fonts not yet recorded in the library, grouped by family. */
 function rebuild() {
+  timed("rebuild", indexFamilies);
+}
+
+function indexFamilies() {
   // A library file that is not on this computer shows the installed copy of the same font.
   const installed = new Map(state.systemFaces.map((f) => [f.psName, f]));
   const lib = (state.lib?.faces ?? []).map((f) => {
@@ -1114,7 +1119,7 @@ function renderLibraryStatus() {
 }
 
 function render() {
-  renderSidebar();
+  timed("sidebar", renderSidebar);
   renderList();
   renderDetail();
 }
@@ -1322,6 +1327,10 @@ function renderGoogleFilterBar(bar: HTMLElement, n: number) {
 // ------------------------------------------------------------------ rendering: family list
 
 function renderList() {
+  timed("list", drawList);
+}
+
+function drawList() {
   $(".list-pane").classList.toggle("is-insights", isInsights());
   $("#family-list").classList.toggle("insights", isInsights());
   renderDesignBar();

@@ -80,6 +80,52 @@ const smartSets: SmartSet[] = [];
 
 const familyFaces = (families: string[]) => faces.filter((f) => families.includes(f.family));
 
+// `?stress=200000` adds that many synthetic faces, to try the interface on a huge library.
+// Their files do not exist: the previews borrow the demo fonts.
+const stressPreviews = new Map<string, string>();
+{
+  const wanted = Number(new URLSearchParams(location.search).get("stress")) || 0;
+  const previews = [...faces, ...systemFaces].filter((f) => f.available).map((f) => f.path);
+  const styles = [
+    ["Regular", 400, false],
+    ["Italic", 400, true],
+    ["Bold", 700, false],
+    ["Light", 300, false],
+  ] as const;
+  const classes = ["serif", "sans", "mono", "script", "display"];
+  const words = ["Atlas", "Borea", "Cinder", "Delta", "Ember", "Fjord", "Gale", "Harbor", "Iris", "Juniper"];
+  for (let i = 0; i < wanted; i++) {
+    const family = Math.floor(i / styles.length);
+    const [style, weight, italic] = styles[i % styles.length];
+    const name = `${words[family % words.length]} ${words[Math.floor(family / 10) % words.length]} ${family}`;
+    const added = face(`/stress/${family}/${style}.${family % 3 ? "ttf" : "otf"}`, name, style, {
+      id: `stress-${i}`,
+      weight,
+      italic,
+      width: 1 + (family % 9),
+      mono: classes[family % classes.length] === "mono",
+      classification: classes[family % classes.length],
+      variable: family % 17 === 0,
+      designer: `Designer ${family % 500}`,
+      manufacturer: `Foundry ${family % 90}`,
+      features: family % 4 ? ["kern", "liga"] : ["kern", "liga", "onum", "smcp", "tnum"],
+      addedAt: Date.now() / 1000 - (family % 90) * 86400,
+    });
+    faces.push(added);
+    stressPreviews.set(added.id, previews[family % previews.length]);
+    if (family % 50 === 0) membership["default-col-0"].push(added.id);
+    if (family % 70 === 0) tagMembership["default-tag-0"].push(added.id);
+    if (family % 40 === 0) activation[added.path] = "persistent";
+  }
+}
+
+/** The file behind a face id, indexed again when the demo data grew. */
+let previewPaths = new Map<string, string>();
+function previewPath(id: string): string {
+  if (!previewPaths.has(id)) previewPaths = new Map([...faces, ...systemFaces].map((f) => [f.id, f.path]));
+  return stressPreviews.get(id) ?? previewPaths.get(id) ?? "";
+}
+
 function details(id: string): FaceDetails {
   const f = [...faces, ...systemFaces].find((x) => x.id === id)!;
   const chars: number[] = [];
@@ -382,7 +428,7 @@ Object.assign(commands, {
     return callbackId;
   },
   // `<library id>~<face id>`, as the real protocol expects.
-  convertFileSrc: (id: string) => `/@fs${[...faces, ...systemFaces].find((f) => f.id === id.split("~")[1])?.path ?? ""}`,
+  convertFileSrc: (id: string) => `/@fs${previewPath(id.split("~")[1])}`,
   invoke: async (cmd: string, args: unknown) => {
     // Dialogs have no window in a plain browser: use the browser's own confirm.
     if (cmd === "plugin:dialog|message") {
