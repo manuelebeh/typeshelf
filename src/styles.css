@@ -318,6 +318,13 @@ body.resizing { cursor: col-resize; user-select: none; }
 }
 .family-list.rows { grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .family-list.is-empty { display: block; }
+/* Only the visible rows are in the page (see virtual.ts): they all share one height. */
+.family-list.virtual { display: block; }
+/* The list places its own rows: letting the engine adjust the scroll position as they are
+   replaced makes WebKit scroll on by itself. */
+.family-list.virtual { overflow-anchor: none; }
+.family-list.virtual:not(.rows) { padding-bottom: 14px; }
+.v-window.cards { display: grid; gap: 14px; padding-bottom: 14px; }
 
 .font-card {
   min-width: 0;
@@ -325,13 +332,11 @@ body.resizing { cursor: col-resize; user-select: none; }
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  content-visibility: auto;
-  contain-intrinsic-size: auto 96px;
   transition: border-color 0.12s, background 0.12s;
 }
 .font-card:hover { background: var(--card-hover); border-color: var(--line-strong); }
 .font-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.card-head { display: flex; align-items: center; gap: 7px; min-height: 20px; font-size: 12px; color: var(--text-2); }
+.card-head { display: flex; align-items: center; gap: 7px; height: 20px; font-size: 12px; color: var(--text-2); }
 .card-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .card-meta { color: var(--muted); white-space: nowrap; }
 .card-head .ico { color: var(--muted); }
@@ -340,6 +345,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 .preview {
   font-size: var(--preview-size, 28px);
   line-height: 1.3;
+  height: calc(var(--preview-size, 28px) * 1.3);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -347,6 +353,7 @@ body.resizing { cursor: col-resize; user-select: none; }
   color: var(--text);
 }
 .pill {
+  white-space: nowrap;
   font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.3px;
@@ -362,6 +369,8 @@ body.resizing { cursor: col-resize; user-select: none; }
 .dot.mixed { background: linear-gradient(90deg, var(--green) 50%, var(--muted) 50%); box-shadow: none; }
 .dot.system { background: var(--green); box-shadow: none; opacity: 0.75; }
 .dot.missing { background: transparent; box-shadow: inset 0 0 0 1.3px var(--orange); }
+/* Waiting for the scroll to end before its font is loaded. */
+.family-list [data-font] { opacity: 0.25; }
 .font-card.missing .preview, .t-row.missing .t-preview,
 .detail-pane.missing .hero, .detail-pane.missing .detail-body > :not(.small-empty) { opacity: 0.35; }
 
@@ -738,10 +747,8 @@ button.link:hover { background: transparent; text-decoration: underline; }
 .t-head button { border: none; background: transparent; padding: 0; text-align: left; color: var(--muted); font-size: 11.5px; }
 .t-head button:hover { color: var(--text); background: transparent; }
 .t-row {
-  min-height: 46px;
+  height: max(46px, calc(min(var(--preview-size, 28px), 30px) * 1.35 + 13px));
   border-bottom: 1px solid var(--line);
-  content-visibility: auto;
-  contain-intrinsic-size: auto 46px;
 }
 .t-row:hover { background: var(--hover); }
 .t-row.selected { background: var(--accent-soft); }

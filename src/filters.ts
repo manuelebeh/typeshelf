@@ -79,12 +79,17 @@ export function passesFilter(f: Filter, fam: Filtered, hasStatus: (status: Statu
   return true;
 }
 
-export function matchesSearch(faces: Face[], search: string): boolean {
+/** What the search looks into, built once per family: one line per distinct value, lowercased. */
+export function searchText(faces: Face[]): string {
+  const values = new Set<string>();
+  for (const f of faces) for (const v of [f.family, f.style, f.psName, f.designer, f.manufacturer]) if (v) values.add(v.toLowerCase());
+  return [...values].join("\n");
+}
+
+/** `text` comes from [`searchText`]. A trimmed search holds no line break, so it stays within one value. */
+export function matchesSearch(text: string, search: string): boolean {
   const q = search.trim().toLowerCase();
-  return (
-    !q ||
-    faces.some((f) => [f.family, f.style, f.psName, f.designer ?? "", f.manufacturer ?? ""].some((v) => v.toLowerCase().includes(q)))
-  );
+  return !q || text.includes(q);
 }
 
 /** What a smart set remembers: where one was looking, what was typed and which filters were on. */

@@ -15,7 +15,7 @@ use library::journal::Op;
 use library::{manage, OpenLibrary};
 use machine::MachineDb;
 use model::{Face, FaceDetails, ImportSummary, Library, Scope};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -39,11 +39,15 @@ struct SystemScan {
     all: Vec<Face>,
     /// One face per PostScript name, for the library list and the plugins.
     unique: Vec<Face>,
+    /// Face id → position in `unique`.
+    by_id: HashMap<String, usize>,
 }
 
 impl SystemScan {
     fn new(all: Vec<Face>) -> Self {
-        SystemScan { unique: fonts::unique_faces(&all), all }
+        let unique = fonts::unique_faces(&all);
+        let by_id = unique.iter().enumerate().map(|(i, face)| (face.id.clone(), i)).collect();
+        SystemScan { all, unique, by_id }
     }
 }
 
@@ -53,7 +57,26 @@ fn system_scan(state: &AppState) -> Arc<SystemScan> {
     }
     // Holding the write lock while scanning keeps concurrent callers from scanning twice.
     let mut cache = state.system.write().unwrap_or_else(|p| p.into_inner());
-    cache.get_or_insert_with(|| Arc::new(SystemScan::new(fonts::scan_system_all()))).clone()
+    cache.get_or_insert_with(|| Arc::new(SystemScan::new(scan_system_fonts(state)))).clone()
+}
+
+/// Reads the installed fonts, keeping what did not change since the last time.
+fn scan_system_fonts(state: &AppState) -> Vec<Face> {
+    let started = Instant::now();
+    // The cache only saves time: without it, every file is read.
+    let cache = machine(state).system_cache(env!("CARGO_PKG_VERSION")).unwrap_or_else(|e| {
+        eprintln!("system font cache: {e}");
+        Default::default()
+    });
+    // Not locked while reading the files.
+    let found = fonts::scan_system(cache);
+    if let Err(e) = machine(state).update_system_cache(&found.read, &found.gone) {
+        eprintln!("system font cache: {e}");
+    }
+    if cfg!(debug_assertions) {
+        eprintln!("{} installed styles, {} files read, in {:?}", found.faces.len(), found.read.len(), started.elapsed());
+    }
+    found.faces
 }
 
 /// Forgets the cached system fonts, after files were added to or removed from the OS folders.
@@ -64,7 +87,8 @@ fn invalidate_system(state: &AppState) {
 /// Library faces live in the database; system faces (`sys-…` ids) in memory.
 fn lookup_face(state: &AppState, id: &str) -> Option<Face> {
     if id.starts_with("sys-") {
-        system_scan(state).unique.iter().find(|f| f.id == id).cloned()
+        let scan = system_scan(state);
+        scan.by_id.get(id).map(|&i| scan.unique[i].clone())
     } else {
         current(state).lock().face(id).ok().flatten()
     }
@@ -145,10 +169,19 @@ fn library_blocking(state: &AppState) -> CmdResult<Library> {
             fonts_dir: library.fonts_dir().to_string_lossy().into_owned(),
         }
     };
-    for face in &mut content.faces {
-        face.available = Path::new(&face.path).exists();
-    }
+    mark_available(&mut content.faces);
     Ok(content)
+}
+
+/// Notes which files are there. Each is checked once, several at a time: on a network drive
+/// every check is a round trip.
+fn mark_available(faces: &mut [Face]) {
+    let paths: Vec<String> = faces.iter().map(|f| f.path.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+    let found = fonts::parallel_map(&paths, |path| Path::new(path).exists());
+    let found: HashMap<&String, bool> = paths.iter().zip(found).collect();
+    for face in faces {
+        face.available = found[&face.path];
+    }
 }
 
 #[tauri::command]
@@ -175,8 +208,11 @@ fn import_blocking(state: &AppState, paths: Vec<String>, copy: bool) -> CmdResul
     let added_at = now();
     let inputs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
 
-    for file in fonts::font_files(&inputs) {
-        let scanned = match fonts::scan(&file, added_at) {
+    // Parsed in parallel; what is kept and copied is still decided file after file.
+    let files = fonts::font_files(&inputs);
+    let scans = fonts::parallel_map(&files, |file| fonts::scan(file, added_at));
+    for (file, scanned) in files.into_iter().zip(scans) {
+        let scanned = match scanned {
             Ok(f) if !f.is_empty() => f,
             _ => {
                 summary.failures.push(file_name(&file));
@@ -846,6 +882,38 @@ mod tests {
         assert!(validate_tag("x", "fuchsia", &None).is_err());
         assert_eq!(journal(), before);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Files are read in parallel: what is kept still follows their order.
+    #[test]
+    fn imports_files_in_order() {
+        let candidates = [
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "C:\\Windows\\Fonts\\arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ];
+        let Some(font) = candidates.iter().map(PathBuf::from).find(|p| p.exists()) else {
+            return;
+        };
+        let root = temp_root("order");
+        let state = AppState::for_tests(&root);
+        let source = root.join("source");
+        fs::create_dir_all(&source).unwrap();
+        let files = ["first.ttf", "broken.ttf", "again.ttf"].map(|name| source.join(name));
+        fs::copy(&font, &files[0]).unwrap();
+        fs::write(&files[1], b"not a font").unwrap();
+        fs::copy(&font, &files[2]).unwrap();
+
+        let paths = files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+        let summary = import_blocking(&state, paths, false).unwrap();
+        assert_eq!((summary.imported, summary.skipped, summary.failures), (1, 1, vec!["broken.ttf".to_string()]));
+        let mut library = library_blocking(&state).unwrap();
+        assert_eq!(library.faces[0].path, files[0].to_string_lossy());
+        assert!(library.faces[0].available);
+        fs::remove_file(&files[0]).unwrap();
+        mark_available(&mut library.faces);
+        assert!(!library.faces[0].available);
+        let _ = fs::remove_dir_all(root);
     }
 
     /// Imports the fonts listed in TYPESHELF_TEST_FONTS (a folder) into a throwaway

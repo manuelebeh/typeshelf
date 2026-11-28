@@ -4,7 +4,7 @@
 use crate::library::journal::{Event, FaceData, FileRef, Op};
 use crate::model::{Collection, Face, SmartSet, Tag};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row, Transaction};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -127,7 +127,15 @@ impl Db {
     }
 
     pub fn faces_of_families(&self, families: &[String]) -> R<Vec<Face>> {
-        Ok(self.faces()?.into_iter().filter(|f| families.contains(&f.family)).collect())
+        // Asked family by family: reading every face to keep a few is slow in large libraries.
+        let mut stmt = self.conn.prepare("SELECT * FROM face WHERE family = ?1").map_err(err)?;
+        let mut faces = Vec::new();
+        for family in families.iter().collect::<BTreeSet<_>>() {
+            for face in stmt.query_map([family], face_from_row).map_err(err)? {
+                faces.push(face.map_err(err)?);
+            }
+        }
+        Ok(faces)
     }
 
     pub fn path_in_use(&self, path: &str) -> R<bool> {

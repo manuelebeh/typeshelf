@@ -21,7 +21,10 @@ pub struct Face {
     pub version: Option<String>,
     pub designer: Option<String>,
     pub manufacturer: Option<String>,
+    /// Long texts only the details show: stored, but kept out of the lists (see `FaceDetails`).
+    #[serde(skip_serializing)]
     pub license: Option<String>,
+    #[serde(skip_serializing)]
     pub copyright: Option<String>,
     pub glyph_count: u16,
     pub variable: bool,
@@ -160,4 +163,6 @@ pub struct FaceDetails {
     pub axes: Vec<Axis>,
     pub format: String,
     pub file_size: u64,
+    pub license: Option<String>,
+    pub copyright: Option<String>,
 }

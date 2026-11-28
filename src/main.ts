@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, fontURL, type BridgeResult, type DesignSelection, type Face, type FaceDetails, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Insights, type Library, type LibraryInfo, type PluginActivity, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
+import { api, type BridgeResult, type DesignSelection, type Face, type FaceDetails, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Insights, type Library, type LibraryInfo, type PluginActivity, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
 import {
   categoryLabel,
   classOf,
@@ -23,6 +23,7 @@ import {
   emptyFilter,
   filterCount as countFilters,
   matchesSearch,
+  searchText,
   parseQuery,
   passesFilter,
   sameRange,
@@ -38,6 +39,9 @@ import {
 import { closestFace, oneLine, selectionCSS } from "./design";
 import { hydrateIcons, icon } from "./icons";
 import { dateLocale, N_, setLanguage, t, tn, translateStatic, type Language } from "./i18n";
+import { timed } from "./perf";
+import { isDeclared, loadWaiting, previewFamily } from "./previewfonts";
+import { VirtualList } from "./virtual";
 import { fileName, selectByRule, selectionImpact, versionNumber, type SelectRule } from "./insights";
 import { matchesRule, parseRule, type Rule } from "./rules";
 import { GLYPH_GROUPS, LANGUAGES, specimen } from "./samples";
@@ -58,6 +62,10 @@ interface Family {
   starred: boolean;
   variable: boolean;
   classification: string;
+  /** The latest import among its styles. */
+  addedAt: number;
+  /** See `searchText`. */
+  search: string;
 }
 
 type Activation = "inactive" | "temporary" | "persistent" | "mixed" | "system" | "missing";
@@ -271,32 +279,51 @@ function applyLanguage() {
 
 // ------------------------------------------------------------------ fonts in the web view
 
-const fontSheet = (() => {
-  const el = document.createElement("style");
-  document.head.appendChild(el);
-  return el.sheet!;
-})();
-const registered = new Set<string>();
-
 /** The id the backend knows the font file of a face by. */
 const fileId = (face: Face) => face.previewId ?? face.id;
 
 /** Lazily declares an @font-face for a face and returns its CSS family name. */
-function cssFont(face: Face): string {
-  const library = state.lib?.id ?? "";
-  const name = `ts-${library}-${fileId(face)}`;
-  if (!registered.has(name)) {
-    registered.add(name);
-    fontSheet.insertRule(`@font-face { font-family: "${name}"; src: url("${fontURL(library, fileId(face))}"); font-display: swap; }`);
-  }
-  // Single quotes: this value is embedded in double-quoted style="" attributes.
-  return `'${name}', sans-serif`;
-}
+const cssFont = (face: Face) => previewFamily(state.lib?.id ?? "", fileId(face));
 
 // ------------------------------------------------------------------ derived data
 
+const byName = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+
+// Derived from the families and the library: filled again by every rebuild.
+const familiesByKey = new Map<string, Family>();
+const activations = new Map<Family, Activation>();
+const collectionMembers = new Map<string, Set<string>>();
+const tagMembers = new Map<string, Set<string>>();
+/** Sidebar key → number of families, counted when first shown. */
+const counts = new Map<string, number>();
+
+function indexLookups() {
+  familiesByKey.clear();
+  for (const fam of state.families) familiesByKey.set(fam.key, fam);
+  activations.clear();
+  counts.clear();
+  collectionMembers.clear();
+  for (const [id, faces] of Object.entries(state.lib?.membership ?? {})) collectionMembers.set(id, new Set(faces));
+  tagMembers.clear();
+  for (const [id, faces] of Object.entries(state.lib?.tagMembership ?? {})) tagMembers.set(id, new Set(faces));
+}
+
+function countOf(key: string): number {
+  let count = counts.get(key);
+  if (count === undefined) {
+    count = 0;
+    for (const fam of state.families) if (matches(fam, key)) count++;
+    counts.set(key, count);
+  }
+  return count;
+}
+
 /** Library faces plus installed fonts not yet recorded in the library, grouped by family. */
 function rebuild() {
+  timed("rebuild", indexFamilies);
+}
+
+function indexFamilies() {
   // A library file that is not on this computer shows the installed copy of the same font.
   const installed = new Map(state.systemFaces.map((f) => [f.psName, f]));
   const lib = (state.lib?.faces ?? []).map((f) => {
@@ -328,9 +355,12 @@ function rebuild() {
         starred: faces.some((f) => f.starred),
         variable: faces.some((f) => f.variable),
         classification: rep.classification,
+        addedAt: faces.reduce((latest, f) => Math.max(latest, f.addedAt), 0),
+        search: searchText(faces),
       };
     })
-    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }));
+    .sort((a, b) => byName.compare(a.name, b.name));
+  indexLookups();
   state.featureCounts = new Map();
   for (const fam of state.families) {
     for (const tag of new Set(fam.faces.flatMap((f) => f.features))) {
@@ -341,6 +371,12 @@ function rebuild() {
 }
 
 function activation(family: Family): Activation {
+  let act = activations.get(family);
+  if (!act) activations.set(family, (act = activationOf(family)));
+  return act;
+}
+
+function activationOf(family: Family): Activation {
   if (!family.paths.length) return "missing";
   const own = family.paths.filter((p) => !state.systemPaths.has(p));
   if (!own.length) return "system";
@@ -367,7 +403,6 @@ function missingLabel(fam: Family): string {
 }
 
 const isActive = (f: Family) => !["inactive", "missing"].includes(activation(f));
-const addedAt = (f: Family) => Math.max(...f.faces.map((x) => x.addedAt));
 
 function matches(family: Family, key: string): boolean {
   switch (key) {
@@ -386,12 +421,12 @@ function matches(family: Family, key: string): boolean {
     case "starred":
       return family.starred;
     case "recent":
-      return !family.system && addedAt(family) > Date.now() / 1000 - 30 * 86400;
+      return !family.system && family.addedAt > Date.now() / 1000 - 30 * 86400;
   }
   if (key.startsWith("class:")) return family.classification === key.slice(6);
   if (key.startsWith("col:")) {
-    const members = new Set(state.lib?.membership[key.slice(4)] ?? []);
-    return family.faces.some((f) => members.has(f.id));
+    const members = collectionMembers.get(key.slice(4));
+    return !!members && family.faces.some((f) => members.has(f.id));
   }
   if (key.startsWith("tag:")) return hasTag(family, key.slice(4));
   if (key.startsWith("set:")) return inSmartSet(family, key.slice(4));
@@ -409,7 +444,7 @@ const smartSet = (id: string) => state.lib?.smartSets.find((s) => s.id === id);
 function inSmartSet(family: Family, id: string): boolean {
   const set = smartSet(id);
   const query = set && queryOf(set);
-  return !!query && matches(family, query.scope) && passes(family, query.filter) && matchesSearch(family.faces, query.search);
+  return !!query && matches(family, query.scope) && passes(family, query.filter) && matchesSearch(family.search, query.search);
 }
 
 const facts = (family: Family) => ({ faces: family.faces, starred: family.starred, active: isActive(family) });
@@ -428,8 +463,8 @@ function hasTag(family: Family, id: string): boolean {
     const rule = ruleOf(tag.rule);
     return !!rule && matchesRule(rule, facts(family));
   }
-  const members = state.lib?.tagMembership[id] ?? [];
-  return family.faces.some((f) => members.includes(f.id));
+  const members = tagMembers.get(id);
+  return !!members && family.faces.some((f) => members.has(f.id));
 }
 
 const tagsOf = (family: Family) => (state.lib?.tags ?? []).filter((t) => hasTag(family, t.id));
@@ -443,15 +478,16 @@ const passes = (fam: Family, filter: Filter) => passesFilter(filter, fam, (statu
 
 function visibleFamilies(): Family[] {
   const list = state.families.filter(
-    (fam) => matches(fam, state.sidebar) && passes(fam, state.filter) && matchesSearch(fam.faces, state.search),
+    (fam) => matches(fam, state.sidebar) && passes(fam, state.filter) && matchesSearch(fam.search, state.search),
   );
-  if (state.sort === "name-desc") list.sort((a, b) => b.name.localeCompare(a.name, undefined, { sensitivity: "base", numeric: true }));
-  else if (state.sort === "recent") list.sort((a, b) => addedAt(b) - addedAt(a));
+  // The families are already in name order.
+  if (state.sort === "name-desc") list.reverse();
+  else if (state.sort === "recent") list.sort((a, b) => b.addedAt - a.addedAt);
   else if (state.sort === "styles") list.sort((a, b) => b.faces.length - a.faces.length);
   return list;
 }
 
-const familyByKey = (key: string | null) => state.families.find((f) => f.key === key) ?? null;
+const familyByKey = (key: string | null) => (key === null ? null : (familiesByKey.get(key) ?? null));
 const familiesInCollection = (id: string) => state.families.filter((f) => matches(f, `col:${id}`));
 const familiesWithTag = (id: string) => state.families.filter((f) => hasTag(f, id));
 const familiesInSet = (id: string) => state.families.filter((f) => inSmartSet(f, id));
@@ -699,7 +735,7 @@ function showInLibrary(name: string) {
   $<HTMLInputElement>("#search").value = "";
   render();
   selectFamily(fam.key);
-  $("#family-list").querySelector<HTMLElement>(".selected")?.scrollIntoView({ block: "center" });
+  revealSelected("center");
 }
 
 function sidebarTitle(): string {
@@ -1114,7 +1150,7 @@ function renderLibraryStatus() {
 }
 
 function render() {
-  renderSidebar();
+  timed("sidebar", renderSidebar);
   renderList();
   renderDetail();
 }
@@ -1125,7 +1161,7 @@ function renderSidebar() {
   const count = (key: string): number | string => {
     if (key === "insights") return state.insights?.groups.length || "";
     if (key === "google") return state.google ? googleBase().length : state.googleLoading ? "…" : "";
-    return state.systemLoading && (key === "system" || key === "all") ? "…" : state.families.filter((f) => matches(f, key)).length;
+    return state.systemLoading && (key === "system" || key === "all") ? "…" : countOf(key);
   };
   const item = (key: string, label: string, glyph: string, extra = "") =>
     `<button class="nav-item${state.sidebar === key ? " selected" : ""}" data-nav="${esc(key)}" ${extra}>
@@ -1135,7 +1171,7 @@ function renderSidebar() {
   const section = (label: string, action = "") => `<div class="nav-section"><span>${esc(label)}</span>${action}</div>`;
 
   const classes = Object.entries(classLabels())
-    .filter(([k]) => state.families.some((f) => matches(f, `class:${k}`)))
+    .filter(([k]) => countOf(`class:${k}`))
     .map(([k, label]) => item(`class:${k}`, label, icon("shapes")))
     .join("");
 
@@ -1322,9 +1358,14 @@ function renderGoogleFilterBar(bar: HTMLElement, n: number) {
 // ------------------------------------------------------------------ rendering: family list
 
 function renderList() {
+  timed("list", drawList);
+}
+
+function drawList() {
   $(".list-pane").classList.toggle("is-insights", isInsights());
   $("#family-list").classList.toggle("insights", isInsights());
   renderDesignBar();
+  if (isInsights() || isGoogle()) familyList.stop();
   if (isInsights()) return renderInsights();
   renderFilterBar();
   if (isGoogle()) return renderGoogleList();
@@ -1338,6 +1379,7 @@ function renderList() {
   list.style.setProperty("--preview-size", `${state.previewSize}px`);
   list.classList.toggle("rows", settings.view === "rows");
   const empty = (html: string) => {
+    familyList.stop();
     list.classList.add("is-empty");
     list.innerHTML = `<div class="empty">${html}</div>`;
   };
@@ -1357,7 +1399,46 @@ function renderList() {
 
   list.classList.remove("is-empty");
   updateDesignContext();
-  list.innerHTML = settings.view === "rows" ? renderTable(families) : families.map(renderCard).join("");
+  showFamilies(families);
+}
+
+/** A card, or in the table view a family row or one of its styles. */
+interface ListItem {
+  fam: Family;
+  face?: Face;
+}
+
+const familyList: VirtualList = new VirtualList($("#family-list"), () =>
+  loadWaiting($("#family-list"), state.lib?.id ?? "", () => familyList.moving),
+);
+let listItems: ListItem[] = [];
+
+const CARD_MIN_WIDTH = 290;
+const CARD_GAP = 14;
+
+function showFamilies(families: Family[]) {
+  const rows = settings.view === "rows";
+  listItems = rows
+    ? families.flatMap((fam) => (state.expanded.has(fam.key) ? [{ fam }, ...fam.faces.map((face) => ({ fam, face }))] : [{ fam }]))
+    : families.map((fam) => ({ fam }));
+  const items = listItems;
+  const html = ({ fam, face }: ListItem) => (!rows ? renderCard(fam) : face ? renderFaceRow(fam, face) : renderRow(fam));
+  familyList.show({
+    count: items.length,
+    items: (from, to) => items.slice(from, to).map(html).join(""),
+    columns: rows ? () => 1 : (width) => Math.max(1, Math.floor((width + CARD_GAP) / (CARD_MIN_WIDTH + CARD_GAP))),
+    gap: rows ? 0 : CARD_GAP,
+    wrapClass: rows ? "table" : "",
+    itemsClass: rows ? "" : "cards",
+    head: rows ? tableHead() : undefined,
+  });
+}
+
+/** Brings the selected family on screen. */
+function revealSelected(block: "nearest" | "center") {
+  if (!familyList.active) return $("#family-list").querySelector<HTMLElement>(".selected")?.scrollIntoView({ block });
+  const index = listItems.findIndex((item) => !item.face && item.fam.key === state.selected);
+  if (index >= 0) familyList.reveal(index, block);
 }
 
 const previewObserver =
@@ -1699,13 +1780,13 @@ function renderCard(fam: Family): string {
       ${chips(fam)}
       <span class="card-actions">${starButton(fam)}${statusControl(fam, act)}</span>
     </div>
-    <div class="preview" style="${previewStyle(cardFace(fam))}">${esc(previewTextOf(fam.name))}</div>
+    <div class="preview" ${previewAttrs(cardFace(fam))}>${esc(previewTextOf(fam.name))}</div>
   </div>`;
 }
 
-function renderTable(families: Family[]): string {
+function tableHead(): string {
   const arrow = (sort: Sort, desc?: Sort) => (state.sort === sort ? " ↑" : desc && state.sort === desc ? " ↓" : "");
-  const head = `<div class="t-head">
+  return `<div class="t-head">
     <span></span><span></span>
     <span>${t("Preview")}</span>
     <button type="button" data-sort="name">${t("Name")}${arrow("name", "name-desc")}</button>
@@ -1714,39 +1795,34 @@ function renderTable(families: Family[]): string {
     <button type="button" data-sort="recent">${t("Added")}${arrow("recent")}</button>
     <span></span>
   </div>`;
-  const rows = families.map((fam) => {
-    const act = activation(fam);
-    const open = state.expanded.has(fam.key);
-    const many = fam.faces.length > 1;
-    const row = `<div class="t-row${fam.key === state.selected ? " selected" : ""}${act === "missing" ? " missing" : ""}" data-family="${esc(fam.key)}" draggable="true">
+}
+
+function renderRow(fam: Family): string {
+  const act = activation(fam);
+  const open = state.expanded.has(fam.key);
+  const many = fam.faces.length > 1;
+  return `<div class="t-row${fam.key === state.selected ? " selected" : ""}${act === "missing" ? " missing" : ""}" data-family="${esc(fam.key)}" draggable="true">
       <span>${many ? `<button class="chevron${open ? " open" : ""}" data-action="expand" aria-label="${esc(t("Show the styles"))}">${icon("chevron", 14)}</button>` : ""}</span>
       <span class="dot ${act}" title="${esc(activationLabels()[act])}"></span>
-      <span class="t-preview" style="${previewStyle(cardFace(fam))}">${esc(previewTextOf(fam.name))}</span>
+      <span class="t-preview" ${previewAttrs(cardFace(fam))}>${esc(previewTextOf(fam.name))}</span>
       <span class="t-name">${esc(fam.name)}${many ? ` <span class="muted">(${fam.faces.length})</span>` : ""} ${currentPill(fam)} ${chips(fam)}</span>
       <span class="t-center">${starButton(fam)}</span>
       <span class="muted">${formatOf(fam.rep.path)}</span>
-      <span class="muted">${dateOf(addedAt(fam))}</span>
+      <span class="muted">${dateOf(fam.addedAt)}</span>
       <span class="t-center">${statusControl(fam, act)}</span>
     </div>`;
-    if (!open) return row;
-    return (
-      row +
-      fam.faces
-        .map(
-          (f) => `<div class="t-row t-face" data-family="${esc(fam.key)}" data-face="${esc(f.id)}">
+}
+
+function renderFaceRow(fam: Family, f: Face): string {
+  return `<div class="t-row t-face" data-family="${esc(fam.key)}" data-face="${esc(f.id)}">
         <span></span><span></span>
-        <span class="t-preview" style="${previewStyle(f)}">${esc(previewTextOf(f.fullName))}</span>
+        <span class="t-preview" ${previewAttrs(f)}>${esc(previewTextOf(f.fullName))}</span>
         <span class="t-name">${esc(f.style)} <span class="muted">· ${f.weight}${f.italic ? ` · ${t("italic")}` : ""}</span></span>
         <span></span>
         <span class="muted">${formatOf(f.path)}</span>
         <span class="muted">${dateOf(f.addedAt)}</span>
         <span></span>
-      </div>`,
-        )
-        .join("")
-    );
-  });
-  return `<div class="table">${head}${rows.join("")}</div>`;
+      </div>`;
 }
 
 function chips(fam: Family): string {
@@ -1759,13 +1835,11 @@ function chips(fam: Family): string {
 function refreshPreviews() {
   const list = $("#family-list");
   list.style.setProperty("--preview-size", `${state.previewSize}px`);
-  list.querySelectorAll<HTMLElement>(".preview, .t-preview").forEach((el) => {
-    const row = el.closest<HTMLElement>("[data-family]")!;
-    if (row.dataset.gfamily) return void (el.textContent = state.previewText || row.dataset.gfamily);
-    const fam = familyByKey(row.dataset.family!);
-    const face = row.dataset.face ? fam?.faces.find((f) => f.id === row.dataset.face) : null;
-    el.textContent = previewTextOf(face?.fullName || fam?.name || "");
-  });
+  if (familyList.active) familyList.redraw();
+  else
+    list.querySelectorAll<HTMLElement>("[data-gfamily] .preview, [data-gfamily] .t-preview").forEach((el) => {
+      el.textContent = state.previewText || el.closest<HTMLElement>("[data-gfamily]")!.dataset.gfamily!;
+    });
   $("#preview-size-label").textContent = String(state.previewSize);
   if (state.selected?.startsWith("g:") || state.tab === "styles" || state.tab === "features" || state.tab === "axes") renderDetail();
 }
@@ -1781,9 +1855,17 @@ function updateDesignContext() {
   if (!state.design) return;
   const font = state.design.selection.font;
   designContext = {
-    reference: state.families.flatMap((f) => f.faces).find((f) => f.psName === font) ?? null,
+    reference: findFace(font),
     card: getComputedStyle(document.documentElement).getPropertyValue("--card").trim(),
   };
+}
+
+function findFace(psName: string | null): Face | null {
+  for (const fam of state.families) {
+    const face = fam.faces.find((f) => f.psName === psName);
+    if (face) return face;
+  }
+  return null;
 }
 
 /** The style a family is applied with: the one picked, else the closest to the document's. */
@@ -1798,8 +1880,13 @@ const cardFace = (fam: Family) => (designActive() ? matchingFace(fam) : fam.rep)
 
 const previewTextOf = (fallback: string) => (designActive() ? oneLine(state.design!.selection.text) : state.previewText || fallback);
 
-const previewStyle = (face: Face) =>
-  `font-family:${cssFont(face)}${designActive() ? selectionCSS(state.design!.selection, designContext.card) : ""}`;
+/** Attributes of a preview in the list. While it scrolls, a font not declared yet waits: loading
+ * it on the way would stall the scroll. */
+function previewAttrs(face: Face): string {
+  const waits = familyList.moving && !isDeclared(state.lib?.id ?? "", fileId(face));
+  const design = designActive() ? selectionCSS(state.design!.selection, designContext.card) : "";
+  return `${waits ? `data-font="${esc(fileId(face))}" ` : ""}style="font-family:${waits ? "sans-serif" : cssFont(face)}${design}"`;
+}
 
 function currentPill(fam: Family): string {
   const font = designActive() ? state.design!.selection.font : null;
@@ -1813,7 +1900,9 @@ function refreshDesignFaces() {
     .forEach((row) => {
       const fam = familyByKey(row.dataset.family!);
       const preview = row.querySelector<HTMLElement>(".preview, .t-preview");
-      if (fam && preview) preview.style.fontFamily = cssFont(cardFace(fam));
+      if (!fam || !preview) return;
+      preview.style.fontFamily = cssFont(cardFace(fam));
+      delete preview.dataset.font;
     });
 }
 
@@ -2211,8 +2300,8 @@ function renderTab(fam: Family, face: Face): string {
         [t("Version"), face.version],
         [t("Designer"), face.designer],
         [t("Foundry"), face.manufacturer],
-        [t("License"), face.license],
-        ["Copyright", face.copyright],
+        [t("License"), details?.license],
+        ["Copyright", details?.copyright],
         [fam.system ? t("File date") : t("Added on"), dateOf(face.addedAt)],
       ];
       return `<dl class="info">
@@ -2625,7 +2714,7 @@ function wire() {
   });
   list.addEventListener("keydown", (e) => {
     if (isInsights()) return;
-    const columns = settings.view === "rows" ? 1 : getComputedStyle(list).gridTemplateColumns.split(" ").length;
+    const columns = settings.view === "rows" ? 1 : familyList.active ? familyList.columns : getComputedStyle(list).gridTemplateColumns.split(" ").length;
     const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: columns, ArrowUp: -columns }[e.key];
     if (!step) return;
     e.preventDefault();
@@ -2638,7 +2727,7 @@ function wire() {
     const next = keys[i < 0 ? 0 : Math.max(0, Math.min(keys.length - 1, i + step))];
     if (next) {
       selectFamily(next);
-      list.querySelector<HTMLElement>(".selected")?.scrollIntoView({ block: "nearest" });
+      revealSelected("nearest");
     }
   });
 
@@ -2800,9 +2889,14 @@ function wire() {
     target.nextElementSibling!.textContent = String(Math.round(+target.value * 10) / 10);
   });
 
+  // One redraw per frame: typing never waits behind the list.
+  let searchFrame = 0;
   $<HTMLInputElement>("#search").addEventListener("input", (e) => {
     state.search = (e.target as HTMLInputElement).value;
-    renderList();
+    searchFrame ||= requestAnimationFrame(() => {
+      searchFrame = 0;
+      renderList();
+    });
   });
   $<HTMLInputElement>("#preview-text").addEventListener("input", (e) => {
     state.previewText = (e.target as HTMLInputElement).value;

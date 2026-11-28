@@ -1,6 +1,7 @@
 //! What belongs to this computer and never travels with a library: which files are activated,
-//! which libraries are known here and a few settings.
+//! which libraries are known here, a few settings and a cache of the installed fonts.
 
+use crate::fonts::{CachedFile, ScanCache};
 use crate::model::Scope;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
@@ -14,6 +15,7 @@ fn err(e: rusqlite::Error) -> String {
 
 pub const CURRENT_LIBRARY: &str = "current_library";
 pub const DEVICE_NAME: &str = "device_name";
+const SYSTEM_CACHE_VERSION: &str = "system_cache_version";
 
 /// A library this computer has opened.
 #[derive(Debug, Clone)]
@@ -40,6 +42,12 @@ impl MachineDb {
                  path TEXT NOT NULL,
                  device_id TEXT NOT NULL,
                  last_opened INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS system_cache (
+                 path TEXT PRIMARY KEY,
+                 modified INTEGER NOT NULL,
+                 size INTEGER NOT NULL,
+                 faces TEXT NOT NULL
              );",
         )
         .map_err(err)?;
@@ -102,6 +110,49 @@ impl MachineDb {
         Ok(name)
     }
 
+    // ---- Installed fonts ----
+
+    /// What the last scan of the system folders found. Another version of the application may
+    /// read fonts differently, so it starts from nothing.
+    pub fn system_cache(&self, version: &str) -> R<ScanCache> {
+        if self.setting(SYSTEM_CACHE_VERSION)?.as_deref() != Some(version) {
+            self.conn.execute("DELETE FROM system_cache", []).map_err(err)?;
+            self.set_setting(SYSTEM_CACHE_VERSION, version)?;
+        }
+        let mut stmt = self.conn.prepare("SELECT path, modified, size, faces FROM system_cache").map_err(err)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))
+            .map_err(err)?;
+        let mut cache = ScanCache::new();
+        for row in rows {
+            let (path, modified, size, faces) = row.map_err(err)?;
+            // A row that cannot be read is simply scanned again.
+            if let Ok(faces) = serde_json::from_str(&faces) {
+                cache.insert(path, CachedFile { modified, size: size as u64, faces });
+            }
+        }
+        Ok(cache)
+    }
+
+    pub fn update_system_cache(&self, read: &ScanCache, gone: &[String]) -> R<()> {
+        if read.is_empty() && gone.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction().map_err(err)?;
+        for path in gone {
+            tx.execute("DELETE FROM system_cache WHERE path = ?1", [path]).map_err(err)?;
+        }
+        for (path, file) in read {
+            let faces = serde_json::to_string(&file.faces).map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT OR REPLACE INTO system_cache (path, modified, size, faces) VALUES (?1, ?2, ?3, ?4)",
+                params![path, file.modified, file.size as i64, faces],
+            )
+            .map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
+
     // ---- Known libraries ----
 
     /// Most recently opened first.
@@ -146,6 +197,20 @@ mod tests {
 
     fn temp() -> MachineDb {
         MachineDb::open(&std::env::temp_dir().join(format!("typeshelf-machine-{}.sqlite", uuid::Uuid::new_v4()))).unwrap()
+    }
+
+    #[test]
+    fn keeps_the_system_cache_of_one_version() {
+        let db = temp();
+        assert!(db.system_cache("1").unwrap().is_empty());
+        let file = CachedFile { modified: 5, size: 10, faces: Vec::new() };
+        let read = ScanCache::from([("/a.ttf".to_string(), file.clone()), ("/b.ttf".to_string(), file)]);
+        db.update_system_cache(&read, &[]).unwrap();
+        db.update_system_cache(&ScanCache::new(), &["/b.ttf".into()]).unwrap();
+        let cache = db.system_cache("1").unwrap();
+        assert_eq!(cache.keys().collect::<Vec<_>>(), ["/a.ttf"]);
+        assert_eq!((cache["/a.ttf"].modified, cache["/a.ttf"].size), (5, 10));
+        assert!(db.system_cache("2").unwrap().is_empty());
     }
 
     #[test]
