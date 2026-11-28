@@ -17,6 +17,8 @@ export interface Source {
 
 /** Rows drawn beyond the visible ones, so that a scroll does not show a blank. */
 const OVERSCAN = 6;
+/** The list counts as scrolling until this long after the last scroll event. */
+const REST_MS = 120;
 
 /** The rows to draw for a viewport starting `top` pixels below the first row. */
 export function visibleSpan(top: number, viewport: number, stride: number, rows: number, overscan = OVERSCAN) {
@@ -33,9 +35,14 @@ export class VirtualList {
   private start = 0;
   private end = 0;
   private frame = 0;
+  private rest = 0;
 
-  constructor(private scroller: HTMLElement) {
-    scroller.addEventListener("scroll", () => this.schedule(), { passive: true });
+  /** `onRest` is called each time a scroll ends. */
+  constructor(
+    private scroller: HTMLElement,
+    private onRest: () => void,
+  ) {
+    scroller.addEventListener("scroll", () => this.scrolled(), { passive: true });
     new ResizeObserver(() => {
       if (this.source && !this.fit()) this.cover();
     }).observe(scroller);
@@ -47,6 +54,11 @@ export class VirtualList {
 
   get columns() {
     return this.cols;
+  }
+
+  /** The list is being scrolled. */
+  get moving() {
+    return this.rest !== 0;
   }
 
   /** Replaces the content of the list, staying at the same scroll position. */
@@ -159,6 +171,15 @@ export class VirtualList {
     const top = Math.max(0, this.scroller.scrollTop - this.origin());
     const { start, end } = visibleSpan(top, this.scroller.clientHeight, this.stride, this.rows(), 0);
     if (start < this.start || end > this.end) this.draw(this.scroller.scrollTop);
+  }
+
+  private scrolled() {
+    clearTimeout(this.rest);
+    this.rest = window.setTimeout(() => {
+      this.rest = 0;
+      if (this.source) this.onRest();
+    }, REST_MS);
+    this.schedule();
   }
 
   private schedule() {

@@ -369,6 +369,8 @@ body.resizing { cursor: col-resize; user-select: none; }
 .dot.mixed { background: linear-gradient(90deg, var(--green) 50%, var(--muted) 50%); box-shadow: none; }
 .dot.system { background: var(--green); box-shadow: none; opacity: 0.75; }
 .dot.missing { background: transparent; box-shadow: inset 0 0 0 1.3px var(--orange); }
+/* Waiting for the scroll to end before its font is loaded. */
+.family-list [data-font] { opacity: 0.25; }
 .font-card.missing .preview, .t-row.missing .t-preview,
 .detail-pane.missing .hero, .detail-pane.missing .detail-body > :not(.small-empty) { opacity: 0.35; }
 

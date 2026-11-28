@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, fontURL, type BridgeResult, type DesignSelection, type Face, type FaceDetails, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Insights, type Library, type LibraryInfo, type PluginActivity, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
+import { api, type BridgeResult, type DesignSelection, type Face, type FaceDetails, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Insights, type Library, type LibraryInfo, type PluginActivity, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
 import {
   categoryLabel,
   classOf,
@@ -40,6 +40,7 @@ import { closestFace, oneLine, selectionCSS } from "./design";
 import { hydrateIcons, icon } from "./icons";
 import { dateLocale, N_, setLanguage, t, tn, translateStatic, type Language } from "./i18n";
 import { timed } from "./perf";
+import { isDeclared, loadWaiting, previewFamily } from "./previewfonts";
 import { VirtualList } from "./virtual";
 import { fileName, selectByRule, selectionImpact, versionNumber, type SelectRule } from "./insights";
 import { matchesRule, parseRule, type Rule } from "./rules";
@@ -278,27 +279,11 @@ function applyLanguage() {
 
 // ------------------------------------------------------------------ fonts in the web view
 
-const fontSheet = (() => {
-  const el = document.createElement("style");
-  document.head.appendChild(el);
-  return el.sheet!;
-})();
-const registered = new Set<string>();
-
 /** The id the backend knows the font file of a face by. */
 const fileId = (face: Face) => face.previewId ?? face.id;
 
 /** Lazily declares an @font-face for a face and returns its CSS family name. */
-function cssFont(face: Face): string {
-  const library = state.lib?.id ?? "";
-  const name = `ts-${library}-${fileId(face)}`;
-  if (!registered.has(name)) {
-    registered.add(name);
-    fontSheet.insertRule(`@font-face { font-family: "${name}"; src: url("${fontURL(library, fileId(face))}"); font-display: swap; }`);
-  }
-  // Single quotes: this value is embedded in double-quoted style="" attributes.
-  return `'${name}', sans-serif`;
-}
+const cssFont = (face: Face) => previewFamily(state.lib?.id ?? "", fileId(face));
 
 // ------------------------------------------------------------------ derived data
 
@@ -1423,7 +1408,9 @@ interface ListItem {
   face?: Face;
 }
 
-const familyList = new VirtualList($("#family-list"));
+const familyList: VirtualList = new VirtualList($("#family-list"), () =>
+  loadWaiting($("#family-list"), state.lib?.id ?? "", () => familyList.moving),
+);
 let listItems: ListItem[] = [];
 
 const CARD_MIN_WIDTH = 290;
@@ -1793,7 +1780,7 @@ function renderCard(fam: Family): string {
       ${chips(fam)}
       <span class="card-actions">${starButton(fam)}${statusControl(fam, act)}</span>
     </div>
-    <div class="preview" style="${previewStyle(cardFace(fam))}">${esc(previewTextOf(fam.name))}</div>
+    <div class="preview" ${previewAttrs(cardFace(fam))}>${esc(previewTextOf(fam.name))}</div>
   </div>`;
 }
 
@@ -1817,7 +1804,7 @@ function renderRow(fam: Family): string {
   return `<div class="t-row${fam.key === state.selected ? " selected" : ""}${act === "missing" ? " missing" : ""}" data-family="${esc(fam.key)}" draggable="true">
       <span>${many ? `<button class="chevron${open ? " open" : ""}" data-action="expand" aria-label="${esc(t("Show the styles"))}">${icon("chevron", 14)}</button>` : ""}</span>
       <span class="dot ${act}" title="${esc(activationLabels()[act])}"></span>
-      <span class="t-preview" style="${previewStyle(cardFace(fam))}">${esc(previewTextOf(fam.name))}</span>
+      <span class="t-preview" ${previewAttrs(cardFace(fam))}>${esc(previewTextOf(fam.name))}</span>
       <span class="t-name">${esc(fam.name)}${many ? ` <span class="muted">(${fam.faces.length})</span>` : ""} ${currentPill(fam)} ${chips(fam)}</span>
       <span class="t-center">${starButton(fam)}</span>
       <span class="muted">${formatOf(fam.rep.path)}</span>
@@ -1829,7 +1816,7 @@ function renderRow(fam: Family): string {
 function renderFaceRow(fam: Family, f: Face): string {
   return `<div class="t-row t-face" data-family="${esc(fam.key)}" data-face="${esc(f.id)}">
         <span></span><span></span>
-        <span class="t-preview" style="${previewStyle(f)}">${esc(previewTextOf(f.fullName))}</span>
+        <span class="t-preview" ${previewAttrs(f)}>${esc(previewTextOf(f.fullName))}</span>
         <span class="t-name">${esc(f.style)} <span class="muted">· ${f.weight}${f.italic ? ` · ${t("italic")}` : ""}</span></span>
         <span></span>
         <span class="muted">${formatOf(f.path)}</span>
@@ -1893,8 +1880,13 @@ const cardFace = (fam: Family) => (designActive() ? matchingFace(fam) : fam.rep)
 
 const previewTextOf = (fallback: string) => (designActive() ? oneLine(state.design!.selection.text) : state.previewText || fallback);
 
-const previewStyle = (face: Face) =>
-  `font-family:${cssFont(face)}${designActive() ? selectionCSS(state.design!.selection, designContext.card) : ""}`;
+/** Attributes of a preview in the list. While it scrolls, a font not declared yet waits: loading
+ * it on the way would stall the scroll. */
+function previewAttrs(face: Face): string {
+  const waits = familyList.moving && !isDeclared(state.lib?.id ?? "", fileId(face));
+  const design = designActive() ? selectionCSS(state.design!.selection, designContext.card) : "";
+  return `${waits ? `data-font="${esc(fileId(face))}" ` : ""}style="font-family:${waits ? "sans-serif" : cssFont(face)}${design}"`;
+}
 
 function currentPill(fam: Family): string {
   const font = designActive() ? state.design!.selection.font : null;
@@ -1908,7 +1900,9 @@ function refreshDesignFaces() {
     .forEach((row) => {
       const fam = familyByKey(row.dataset.family!);
       const preview = row.querySelector<HTMLElement>(".preview, .t-preview");
-      if (fam && preview) preview.style.fontFamily = cssFont(cardFace(fam));
+      if (!fam || !preview) return;
+      preview.style.fontFamily = cssFont(cardFace(fam));
+      delete preview.dataset.font;
     });
 }
 
