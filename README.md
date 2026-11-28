@@ -27,6 +27,7 @@ Typeshelf follows the light or dark appearance you pick in Settings.
 - **Filters and sorting**: state (active, temporary, inactive), source (system, imported), classification, variable, monospace, italic, weight, width and OpenType features (a style must meet both the weight and the width; a variable font counts with its default instance); sort by name, date added or number of styles.
 - **Smart sets**: save the current view, search and filters under a name. The set sits in the sidebar, updates itself as the library changes, and its fonts can be activated at once.
 - **Grid or table**: the table shows the format and the date, and expands family by family.
+- **Large libraries**: only the fonts on screen are drawn, font files are read in parallel, and installed fonts that did not change are not read again at launch.
 - **Insights**: fonts present in several files (library and OS folders), and conflicts, where several copies are active at once. Tick the extra copies by hand or by rule (inactive, named like copies, older version, smaller file) and move them to the Trash. Only the library, imported files and the user's font folder can be removed, a rule always leaves one copy of each font, and a library entry keeps its favorite, tags and collections when another copy remains.
 - **Details**: specimen (several sizes, on a light or colored background), styles and size cascade, glyphs by category with search (character or U+XXXX), supported languages (26, checked against the cmap table), OpenType features you can toggle, sliders for variable axes, and file information.
 - **Collections and favorites**: drag a family onto a collection, or right-click. A first launch offers collections and tags you can delete: Projects, Brand identity, Web & screens, To try, plus the smart tags Variable, Monospace and Script & calligraphy.
@@ -58,7 +59,7 @@ npm install
 npm run tauri dev
 ```
 
-`npm run dev` alone opens the interface in a regular browser with demo data (`src/dev/mock.ts`, fonts that ship with macOS). That mode is never included in a build.
+`npm run dev` alone opens the interface in a regular browser with demo data (`src/dev/mock.ts`, fonts that ship with macOS). That mode is never included in a build. Add `?stress=200000` to the address to try the interface on a very large library; the browser console shows how long each redraw takes.
 
 ## Build
 
