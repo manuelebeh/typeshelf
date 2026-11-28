@@ -320,6 +320,9 @@ body.resizing { cursor: col-resize; user-select: none; }
 .family-list.is-empty { display: block; }
 /* Only the visible rows are in the page (see virtual.ts): they all share one height. */
 .family-list.virtual { display: block; }
+/* The list places its own rows: letting the engine adjust the scroll position as they are
+   replaced makes WebKit scroll on by itself. */
+.family-list.virtual { overflow-anchor: none; }
 .family-list.virtual:not(.rows) { padding-bottom: 14px; }
 .v-window.cards { display: grid; gap: 14px; padding-bottom: 14px; }
 
