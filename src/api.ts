@@ -19,8 +19,6 @@ export interface Face {
   version: string | null;
   designer: string | null;
   manufacturer: string | null;
-  license: string | null;
-  copyright: string | null;
   glyphCount: number;
   variable: boolean;
   /** GSUB and GPOS feature tags. */
@@ -120,6 +118,8 @@ export interface FaceDetails {
   axes: Axis[];
   format: string;
   fileSize: number;
+  license: string | null;
+  copyright: string | null;
 }
 
 export interface DuplicateCopy {

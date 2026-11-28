@@ -23,8 +23,6 @@ const face = (path: string, family: string, style: string, extra: Partial<Face> 
   version: "Version 1.0",
   designer: null,
   manufacturer: null,
-  license: null,
-  copyright: null,
   glyphCount: 600,
   variable: false,
   features: ["kern", "liga"],
@@ -143,6 +141,8 @@ function details(id: string): FaceDetails {
       : [],
     format: "TrueType",
     fileSize: 120_000,
+    license: "Demo license: free to use in this demonstration.",
+    copyright: "© Demo Studio",
   };
 }
 

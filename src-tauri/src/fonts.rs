@@ -230,6 +230,8 @@ pub fn details(path: &Path, index: u32) -> Result<FaceDetails, String> {
         axes,
         format: format.into(),
         file_size: data.len() as u64,
+        license: name(&face, &[name_id::LICENSE]),
+        copyright: name(&face, &[name_id::COPYRIGHT_NOTICE]),
     })
 }
 
@@ -396,6 +398,10 @@ mod tests {
         assert!(faces[0].features.windows(2).all(|w| w[0] < w[1]));
         let d = details(&path, 0).unwrap();
         assert!(d.characters.contains(&('A' as u32)));
+        // The license text goes with the details only, not with every face of the lists.
+        assert_eq!((d.license, d.copyright), (faces[0].license.clone(), faces[0].copyright.clone()));
+        let listed = serde_json::to_value(&faces[0]).unwrap();
+        assert!(listed.get("license").is_none() && listed.get("copyright").is_none());
     }
 
     #[test]

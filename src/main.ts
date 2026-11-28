@@ -2306,8 +2306,8 @@ function renderTab(fam: Family, face: Face): string {
         [t("Version"), face.version],
         [t("Designer"), face.designer],
         [t("Foundry"), face.manufacturer],
-        [t("License"), face.license],
-        ["Copyright", face.copyright],
+        [t("License"), details?.license],
+        ["Copyright", details?.copyright],
         [fam.system ? t("File date") : t("Added on"), dateOf(face.addedAt)],
       ];
       return `<dl class="info">
