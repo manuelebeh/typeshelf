@@ -36,7 +36,7 @@ import {
   type Query,
   type Range,
 } from "./filters";
-import { closestFace, oneLine, selectionCSS } from "./design";
+import { closestFace, oneLine, designCSS, designLines, MAX_LINES } from "./design";
 import { hydrateIcons, icon } from "./icons";
 import { dateLocale, N_, setLanguage, t, tn, translateStatic, type Language } from "./i18n";
 import { timed } from "./perf";
@@ -1780,7 +1780,7 @@ function renderCard(fam: Family): string {
       ${chips(fam)}
       <span class="card-actions">${starButton(fam)}${statusControl(fam, act)}</span>
     </div>
-    <div class="preview" ${previewAttrs(cardFace(fam))}>${esc(previewTextOf(fam.name))}</div>
+    ${cardPreview(fam)}
   </div>`;
 }
 
@@ -1880,12 +1880,20 @@ const cardFace = (fam: Family) => (designActive() ? matchingFace(fam) : fam.rep)
 
 const previewTextOf = (fallback: string) => (designActive() ? oneLine(state.design!.selection.text) : state.previewText || fallback);
 
+/** The preview of a card, which keeps the lines of the selected text. */
+function cardPreview(fam: Family): string {
+  const attrs = previewAttrs(cardFace(fam));
+  if (!designActive()) return `<div class="preview" ${attrs}>${esc(state.previewText || fam.name)}</div>`;
+  const lines = designLines(state.design!.selection.text);
+  const text = esc(lines.slice(0, MAX_LINES).join("\n"));
+  return `<div class="preview${lines.length > MAX_LINES ? " more" : ""}" ${attrs}><span class="design-run">${text}</span></div>`;
+}
+
 /** Attributes of a preview in the list. While it scrolls, a font not declared yet waits: loading
  * it on the way would stall the scroll. */
 function previewAttrs(face: Face): string {
   const waits = familyList.moving && !isDeclared(state.lib?.id ?? "", fileId(face));
-  const design = designActive() ? selectionCSS(state.design!.selection, designContext.card) : "";
-  return `${waits ? `data-font="${esc(fileId(face))}" ` : ""}style="font-family:${waits ? "sans-serif" : cssFont(face)}${design}"`;
+  return `${waits ? `data-font="${esc(fileId(face))}" ` : ""}style="font-family:${waits ? "sans-serif" : cssFont(face)}"`;
 }
 
 function currentPill(fam: Family): string {
@@ -1911,9 +1919,21 @@ function renderDesignBar() {
   const active = designActive();
   bar.hidden = !active;
   $<HTMLInputElement>("#preview-text").disabled = active;
-  if (!active) return;
+  const sheet = $("#design-style");
+  if (!active) {
+    sheet.textContent = "";
+    return;
+  }
   updateDesignContext();
   const { client, selection } = state.design!;
+  sheet.textContent = designCSS(selection, designContext.card);
+  const approximations: Record<DesignSelection["approximate"][number], string> = {
+    warp: t("warped text"),
+    effects: t("layer effects"),
+    path: t("text on a path"),
+    mixed: t("mixed styles"),
+  };
+  const approximate = selection.approximate.map((a) => approximations[a]).join(", ");
   const used = designContext.reference?.fullName ?? selection.font;
   const style = [used, selection.size && Math.round(selection.size * 10) / 10].filter(Boolean).join(" · ");
   const applicable = !!familyByKey(state.selected)?.paths.length;
@@ -1921,6 +1941,7 @@ function renderDesignBar() {
     <strong>${esc(t("Preview from {app}", { app: client }))}</strong>
     <span class="design-text">“${esc(oneLine(selection.text))}”</span>
     <span class="muted">${esc(style)}</span>
+    ${approximate ? `<span class="muted">${esc(t("Approximate: {what}", { what: approximate }))}</span>` : ""}
     <button type="button" data-design="refresh">${esc(t("Refresh"))}</button>
     <button type="button" class="primary" data-design="apply"${applicable ? "" : " disabled"}>${esc(t("Apply"))}</button>
     <button type="button" data-design="close">${esc(t("Close"))}</button>`;

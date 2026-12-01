@@ -216,6 +216,21 @@ export interface DesignSelection {
   color: string | null;
   /** Thousandths of an em. */
   tracking: number | null;
+  /** Between baselines, in the unit of `size`; null when automatic. */
+  leading: number | null;
+  align: "left" | "center" | "right" | "justify" | null;
+  case: "upper" | "smallCaps" | "allSmallCaps" | null;
+  /** OpenType settings: `smcp`, or `liga 0` to turn one off. */
+  features: string[];
+  /** Glyph scaling, 1 being unscaled. */
+  scaleX: number | null;
+  scaleY: number | null;
+  /** `width` is how far the outline shows beyond the letters, in the unit of `size`. */
+  stroke: { color: string; width: number } | null;
+  /** In the unit of `size`. */
+  shadow: { color: string; x: number; y: number; blur: number } | null;
+  /** What the preview cannot reproduce. */
+  approximate: ("warp" | "effects" | "path" | "mixed")[];
   count: number;
 }
 

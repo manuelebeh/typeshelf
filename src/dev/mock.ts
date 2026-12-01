@@ -3,7 +3,7 @@
  * is opened in a regular browser. It never ships: main.ts loads it only in dev mode
  * outside Tauri. Previews use fonts bundled with macOS.
  */
-import type { BridgeResult, Collection, DuplicateCopy, DuplicateGroup, Insights, Face, FaceDetails, GoogleFamily, Library, LibraryInfo, PluginInstallState, Scope, SmartSet, Tag } from "../api";
+import type { BridgeResult, Collection, DuplicateCopy, DuplicateGroup, Insights, Face, FaceDetails, GoogleFamily, Library, LibraryInfo, PluginInstallState, Scope, SmartSet, Tag, DesignSelection } from "../api";
 
 const SUP = "/System/Library/Fonts/Supplemental";
 let n = 0;
@@ -402,7 +402,23 @@ const listeners = new Map<string, number>();
 let commandId = 0;
 function answer(kind: BridgeResult["kind"]): number {
   const id = ++commandId;
-  const selection = { text: "Summer Sounds", font: "Georgia-Bold", size: 72, color: "#1b2a8a", tracking: 20, count: 1 };
+  const selection: DesignSelection = {
+    text: "Summer Sounds\nLive at the harbour",
+    font: "Georgia-Bold",
+    size: 72,
+    color: "#1b2a8a",
+    tracking: 20,
+    leading: 76,
+    align: "center",
+    case: "smallCaps",
+    features: ["onum", "liga 0"],
+    scaleX: 0.9,
+    scaleY: 1,
+    stroke: { color: "#ffffff", width: 1.5 },
+    shadow: { color: "#e8a13a", x: 3, y: 3, blur: 2 },
+    approximate: ["warp"],
+    count: 1,
+  };
   const payload: BridgeResult = {
     client: "Photoshop",
     id,
