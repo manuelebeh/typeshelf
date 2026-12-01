@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, backdropURL, type BridgeResult, type DesignSelection, type Face, type FaceDetails, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Insights, type Library, type LibraryInfo, type PluginActivity, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
+import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceDetails, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Insights, type Library, type LibraryInfo, type PluginActivity, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
 import {
   categoryLabel,
   classOf,
@@ -1996,16 +1996,66 @@ async function applyItems(fam: Family, face?: Face): Promise<MenuItem[]> {
     }));
 }
 
-async function showDesignMenu(button: HTMLElement) {
-  const apps = (await api.bridgeApps().catch(() => [])).filter((a) => a.can.includes("selection"));
+/** The applications whose plugin answers and can send their selected text. */
+let designApps: ConnectedApp[] = [];
+/** What the button shows, to leave it alone while nothing changes. */
+let designShown = "";
+
+const appTitle = (app: ConnectedApp) => (app.document ? `${app.name} · ${app.document}` : app.name);
+/** The badge of the settings list: plugins name themselves "After Effects", ids are "after-effects". */
+const appBadge = (app: ConnectedApp) => pluginBadge(app.name.toLowerCase().replace(/ /g, "-"));
+
+async function refreshDesignApps() {
+  designApps = (await api.bridgeApps().catch(() => [])).filter((a) => a.can.includes("selection"));
+  renderDesignButton();
+}
+
+function renderDesignButton() {
+  const [first, ...others] = designApps;
+  // Named even with no application, greyed: this is how the button is found.
+  const label = !first ? t("Preview in design") : others.length ? `${t("Preview in design")} ▾` : t("Preview in {app}", { app: first.name });
+  const title = first ? [t("Preview the selected text of"), ...designApps.map(appTitle)].join("\n") : t("Preview in your design");
+  const badges = designApps.map(appBadge).join("");
+  const shown = JSON.stringify([label, title, badges]);
+  if (shown === designShown) return;
+  designShown = shown;
+  const button = $("#design-button");
+  button.classList.toggle("live", !!first);
+  button.title = title;
+  button.setAttribute("aria-label", label);
+  const slot = button.querySelector<HTMLElement>(".design-badges")!;
+  slot.innerHTML = badges;
+  slot.hidden = !badges;
+  // The badges stand for the icon; without any (an application with none) the icon stays.
+  button.classList.toggle("badged", !!badges);
+  button.querySelector(".design-label")!.textContent = label;
+}
+
+/** One application: its text is asked at once. Otherwise a menu picks one, or says what to open. */
+async function onDesignButton(button: HTMLElement) {
+  await refreshDesignApps();
+  if (designApps.length === 1) {
+    hideMenu();
+    return requestSelection(designApps[0].name);
+  }
   menuBelow(
     button,
-    apps.length
+    designApps.length
       ? [
           { label: t("Preview the selected text of"), header: true },
-          ...apps.map((a) => ({ label: a.document ? `${a.name} · ${a.document}` : a.name, action: () => requestSelection(a.name) })),
+          ...designApps.map((a) => ({ label: appTitle(a), icon: appBadge(a), action: () => requestSelection(a.name) })),
         ]
-      : [{ label: t("Open a design app with the Typeshelf plugin"), header: true }],
+      : [
+          { label: t("Open a design app with the Typeshelf plugin"), header: true },
+          { label: t("In Adobe apps, open the Typeshelf panel"), header: true },
+          {
+            label: t("Plugin settings…"),
+            action: () => {
+              $("#settings-button").click();
+              $('[data-settings-tab="plugins"]').click();
+            },
+          },
+        ],
   );
 }
 
@@ -2401,6 +2451,8 @@ interface MenuItem {
   action?: () => void;
   danger?: boolean;
   header?: boolean;
+  /** Markup shown before the label. Never built from data. */
+  icon?: string;
   /** Changes the library: left out when it is view-only. */
   edit?: boolean;
 }
@@ -2417,7 +2469,7 @@ function showMenu(x: number, y: number, all: (MenuItem | "-")[]) {
         ? `<hr/>`
         : it.header
           ? `<div class="menu-header">${esc(it.label)}</div>`
-          : `<button data-index="${i}" class="${it.danger ? "danger" : ""}">${esc(it.label)}</button>`,
+          : `<button data-index="${i}" class="${it.danger ? "danger" : ""}">${it.icon ?? ""}${esc(it.label)}</button>`,
     )
     .join("");
   menu.hidden = false;
@@ -2947,7 +2999,7 @@ function wire() {
     refreshPreviews();
   });
 
-  $("#design-button").addEventListener("click", (e) => showDesignMenu(e.currentTarget as HTMLElement));
+  $("#design-button").addEventListener("click", (e) => onDesignButton(e.currentTarget as HTMLElement));
   $("#design-bar").addEventListener("click", (e) => {
     const action = (e.target as HTMLElement).closest<HTMLElement>("[data-design]")?.dataset.design;
     if (action === "close") closeDesign();
@@ -3191,6 +3243,9 @@ async function start() {
   await reload();
   loadSystemFonts();
   configurePlugins();
+  // Plugins come and go with their application: the button follows.
+  refreshDesignApps();
+  window.setInterval(() => document.visibilityState === "visible" && refreshDesignApps(), 2000);
   listen("open-library", () => openPending()).catch(() => {
     /* not running inside Tauri */
   });

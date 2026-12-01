@@ -254,6 +254,7 @@ body.resizing { cursor: col-resize; user-select: none; }
   flex: none;
   padding: 0 14px 0 18px;
   border-bottom: 1px solid var(--line);
+  container-type: inline-size;
 }
 .size-control { display: flex; align-items: center; gap: 10px; color: var(--text-2); }
 .aa { font-size: 13px; font-weight: 500; }
@@ -298,6 +299,30 @@ body.resizing { cursor: col-resize; user-select: none; }
 }
 .tool:hover { background: var(--hover); color: var(--text); }
 .tool.on { background: var(--selected); color: var(--text); }
+
+/* "Preview in your design": names the application once its plugin answers. */
+.tool.design-button { display: flex; align-items: center; justify-content: center; gap: 6px; flex: none; width: auto; min-width: 30px; padding: 0 10px; border: 1px solid var(--line-strong); white-space: nowrap; color: var(--muted); }
+.tool.design-button.live { color: var(--text); }
+.design-button.badged > svg { display: none; }
+.design-badges { display: flex; }
+.design-badges > * + * { margin-left: -4px; }
+.design-badges .plugin-badge, .menu .plugin-badge { width: 18px; height: 18px; border-width: 1px; border-radius: 5px; font-size: 9px; }
+.design-badges .plugin-badge svg, .menu .plugin-badge svg { width: 12px; height: 12px; }
+.menu .plugin-badge { display: inline-grid; vertical-align: middle; margin: -2px 8px 0 0; }
+/* Not enough room for the name: the icon, or the badge of the application, remains. */
+@container (max-width: 860px) {
+  .design-label { display: none; }
+  .tool.design-button { padding: 0 7px; }
+}
+/* Narrower still, the fields give way so that every button stays reachable. */
+@container (max-width: 760px) {
+  #preview-size { width: 60px; }
+  .ghost-input { min-width: 0; }
+  .search-field { width: auto; flex: 1 1 0; min-width: 80px; }
+}
+@container (max-width: 560px) {
+  .size-control, .ghost-input { display: none; }
+}
 
 .list-head { display: flex; align-items: baseline; gap: 10px; padding: 16px 22px 4px; flex: none; }
 .list-head h1 { margin: 0; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
