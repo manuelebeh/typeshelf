@@ -95,6 +95,8 @@ pub struct Tag {
     pub color: String,
     pub rule: Option<String>,
     pub created_at: i64,
+    /// The tag this one sits in, none at the top.
+    pub parent: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

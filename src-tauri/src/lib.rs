@@ -16,7 +16,7 @@ mod versions;
 use library::journal::Op;
 use library::{manage, OpenLibrary};
 use machine::MachineDb;
-use model::{every_copy, Collection, Face, FaceDetails, ImportSummary, Library, Scope};
+use model::{every_copy, Face, FaceDetails, ImportSummary, Library, Scope};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -581,24 +581,30 @@ fn rename_collection(state: State<AppState>, id: String, name: String) -> CmdRes
 /// Puts a collection inside another (`parent`), or back at the top.
 #[tauri::command]
 fn move_collection(state: State<AppState>, id: String, parent: Option<String>) -> CmdResult<()> {
-    let session = current(&state);
-    let collections = session.lock().collections()?;
-    check_move(&collections, &id, parent.as_deref())?;
+    let collections = current(&state).lock().collections()?;
+    check_move(collections.iter().map(|c| (c.id.as_str(), c.parent.as_deref())).collect(), &id, parent.as_deref())?;
     commit(&state, Op::CollectionMove { id, parent })
 }
 
-/// A collection cannot go inside itself or inside one of its own collections.
-fn check_move(collections: &[Collection], id: &str, parent: Option<&str>) -> CmdResult<()> {
-    if !collections.iter().any(|c| c.id == id) {
-        return Err("Collection not found".into());
+/// Puts a tag inside another (`parent`), or back at the top.
+#[tauri::command]
+fn move_tag(state: State<AppState>, id: String, parent: Option<String>) -> CmdResult<()> {
+    let tags = current(&state).lock().tags()?;
+    check_move(tags.iter().map(|t| (t.id.as_str(), t.parent.as_deref())).collect(), &id, parent.as_deref())?;
+    commit(&state, Op::TagMove { id, parent })
+}
+
+/// A collection or a tag (`nodes`: id and parent) cannot go inside itself or inside what it holds.
+fn check_move(nodes: HashMap<&str, Option<&str>>, id: &str, parent: Option<&str>) -> CmdResult<()> {
+    if !nodes.contains_key(id) {
+        return Err("Not found".into());
     }
     let mut at = parent;
     while let Some(current) = at {
         if current == id {
-            return Err("A collection cannot go inside itself".into());
+            return Err("Cannot go inside itself".into());
         }
-        let found = collections.iter().find(|c| c.id == current).ok_or("Collection not found")?;
-        at = found.parent.as_deref();
+        at = *nodes.get(current).ok_or("Not found")?;
     }
     Ok(())
 }
@@ -941,6 +947,7 @@ pub fn run() {
             create_collection,
             rename_collection,
             move_collection,
+            move_tag,
             delete_collection,
             add_to_collection,
             remove_from_collection,
@@ -1062,9 +1069,39 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn tags_nest_like_collections() {
+        let root = temp_root("tag-nesting");
+        let state = AppState::for_tests(&root);
+        let save = |id: &str| {
+            commit(&state, Op::TagSave { id: id.into(), name: id.into(), color: "red".into(), rule: None, created_at: 1 }).unwrap();
+        };
+        for id in ["x", "y", "z"] {
+            save(id);
+        }
+        let parents = |state: &AppState| {
+            let mut found: Vec<_> =
+                current(state).lock().tags().unwrap().into_iter().filter(|t| t.id.len() == 1).map(|t| (t.id, t.parent)).collect();
+            found.sort();
+            found
+        };
+        commit(&state, Op::TagMove { id: "y".into(), parent: Some("x".into()) }).unwrap();
+        commit(&state, Op::TagMove { id: "z".into(), parent: Some("y".into()) }).unwrap();
+        commit(&state, Op::TagMove { id: "x".into(), parent: Some("z".into()) }).unwrap();
+        assert_eq!(parents(&state), [("x".into(), None), ("y".into(), Some("x".into())), ("z".into(), Some("y".into()))]);
+        let tags = current(&state).lock().tags().unwrap();
+        assert!(check_move(tags.iter().map(|t| (t.id.as_str(), t.parent.as_deref())).collect(), "x", Some("z")).is_err());
+        commit(&state, Op::TagDelete { id: "y".into() }).unwrap();
+        assert_eq!(parents(&state), [("x".into(), None), ("z".into(), Some("x".into()))]);
+        drop(state);
+        fs::remove_dir_all(root.join("Caches")).unwrap();
+        assert_eq!(parents(&AppState::for_tests(&root)), [("x".into(), None), ("z".into(), Some("x".into()))]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
     fn move_collection_in(state: &AppState, id: &str, parent: Option<&str>) -> CmdResult<()> {
         let collections = current(state).lock().collections()?;
-        check_move(&collections, id, parent)?;
+        check_move(collections.iter().map(|c| (c.id.as_str(), c.parent.as_deref())).collect(), id, parent)?;
         commit(state, Op::CollectionMove { id: id.into(), parent: parent.map(String::from) })
     }
 
