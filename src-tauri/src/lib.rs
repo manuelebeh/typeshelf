@@ -625,6 +625,15 @@ fn serve_font(app: &AppHandle, uri_path: &str) -> Response<Vec<u8>> {
         .unwrap()
 }
 
+/// Serves `tsdesign://localhost/<id>`: the picture of the artboard a plugin sent.
+fn serve_backdrop(uri_path: &str) -> Response<Vec<u8>> {
+    let found = uri_path.trim_start_matches('/').parse().ok().and_then(|id| bridge::global().backdrop(id));
+    let Some((bytes, mime)) = found else {
+        return Response::builder().status(StatusCode::NOT_FOUND).body(Vec::new()).unwrap();
+    };
+    Response::builder().header(header::CONTENT_TYPE, mime).header(header::CACHE_CONTROL, "no-store").body(bytes).unwrap()
+}
+
 // ---------------------------------------------------------------- plugins
 
 #[tauri::command]
@@ -714,6 +723,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .register_uri_scheme_protocol("tsfont", |ctx, request| serve_font(ctx.app_handle(), request.uri().path()))
+        .register_uri_scheme_protocol("tsdesign", |_, request| serve_backdrop(request.uri().path()))
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let state = AppState::new(data_dir)?;

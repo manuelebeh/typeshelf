@@ -1,6 +1,7 @@
 //! What Typeshelf asks of the design applications. A plugin cannot be called: it polls
 //! (see `plugin_api`), picks up the commands queued for it and posts the outcome back.
 
+use base64::prelude::{Engine, BASE64_STANDARD};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -62,6 +63,40 @@ pub struct Shadow {
     pub blur: f64,
 }
 
+/// The box of the text on its artboard, before rotation, in the document's own unit.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Frame {
+    /// From the top left corner of the artboard.
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// Degrees, clockwise, around the centre of the box.
+    #[serde(default)]
+    pub rotation: f64,
+    /// The text wraps in the width of the box.
+    #[serde(default)]
+    pub wrap: bool,
+}
+
+/// The artboard, composition or canvas holding the text.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Artboard {
+    pub width: f64,
+    pub height: f64,
+}
+
+/// A picture of the artboard without the selected text. The plugin sends the image, the
+/// interface gets the number to ask it back with (the `tsdesign` protocol).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Backdrop {
+    /// PNG or JPEG, in base64.
+    #[serde(default, skip_serializing)]
+    pub image: String,
+    #[serde(skip_deserializing)]
+    pub id: u64,
+}
+
 /// The selected text of a document and the style of its first character.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -103,6 +138,13 @@ pub struct Selection {
     /// Among `APPROXIMATIONS`.
     #[serde(default)]
     pub approximate: Vec<String>,
+    /// Where the text is; absent along with `artboard` when the plugin cannot tell.
+    #[serde(default)]
+    pub frame: Option<Frame>,
+    #[serde(default)]
+    pub artboard: Option<Artboard>,
+    #[serde(default)]
+    pub backdrop: Option<Backdrop>,
     /// Text objects selected.
     #[serde(default)]
     pub count: u32,
@@ -125,8 +167,8 @@ fn positive(value: Option<f64>) -> Option<f64> {
 
 impl Selection {
     /// What a plugin sent, made safe to show: these values end up in the interface's CSS.
-    /// `None` when there is no text.
-    pub fn clean(self) -> Option<Selection> {
+    /// `None` when there is no text. The image of the artboard is kept by `bridge`.
+    pub fn clean(self, bridge: &Bridge) -> Option<Selection> {
         // Applications end lines with "\r" or the "end of text" control character.
         let text: String = self
             .text
@@ -141,6 +183,14 @@ impl Selection {
         }
         let scale = |v: Option<f64>| positive(v).map(|v| v.clamp(0.1, 10.0));
         let one_of = |value: Option<String>, allowed: &[&str]| value.filter(|v| allowed.contains(&v.as_str()));
+        let sized = |width: f64, height: f64| positive(Some(width)).is_some() && positive(Some(height)).is_some();
+        // A box means nothing without its artboard, nor the other way round.
+        let placed = self
+            .frame
+            .filter(|f| sized(f.width, f.height) && [f.x, f.y, f.rotation].iter().all(|v| v.is_finite()))
+            .zip(self.artboard.filter(|a| sized(a.width, a.height)));
+        let backdrop = self.backdrop.filter(|_| placed.is_some()).and_then(|b| bridge.keep_backdrop(&b.image));
+        let (frame, artboard) = placed.unzip();
         Some(Selection {
             text,
             font: self.font.map(|f| clip(&f, MAX_NAME)).filter(|f| !f.is_empty()),
@@ -156,6 +206,9 @@ impl Selection {
             stroke: self.stroke.filter(|s| is_hex(&s.color) && positive(Some(s.width)).is_some()),
             shadow: self.shadow.filter(|s| is_hex(&s.color) && [s.x, s.y, s.blur].iter().all(|v| v.is_finite()) && s.blur >= 0.0),
             approximate: APPROXIMATIONS.iter().filter(|a| self.approximate.iter().any(|v| v == *a)).map(|a| a.to_string()).collect(),
+            frame,
+            artboard,
+            backdrop: backdrop.map(|id| Backdrop { id, ..Backdrop::default() }),
             count: self.count,
         })
     }
@@ -174,6 +227,16 @@ pub struct Outcome {
     /// Text objects changed.
     pub count: u32,
     pub selection: Option<Selection>,
+}
+
+fn image_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else {
+        None
+    }
 }
 
 /// Trims and cuts a string received from a plugin.
@@ -198,6 +261,8 @@ struct Inner {
 #[derive(Default)]
 pub struct Bridge {
     inner: Mutex<Inner>,
+    /// The last picture of an artboard and its number: only one design is previewed at a time.
+    backdrop: Mutex<(u64, Vec<u8>)>,
 }
 
 /// The bridge shared by the local API and the interface.
@@ -249,6 +314,22 @@ impl Bridge {
             Some(c) if !c.can.contains(&kind) => Err(format!("{name} cannot do this")),
             Some(_) => Ok(()),
         }
+    }
+
+    /// Keeps a picture in place of the previous one; `None` when it is not a PNG or a JPEG.
+    pub fn keep_backdrop(&self, base64: &str) -> Option<u64> {
+        let bytes = BASE64_STANDARD.decode(base64).ok()?;
+        image_type(&bytes)?;
+        let mut backdrop = self.backdrop.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *backdrop = (backdrop.0 + 1, bytes);
+        Some(backdrop.0)
+    }
+
+    /// The picture of that number and its media type, unless another one replaced it.
+    pub fn backdrop(&self, id: u64) -> Option<(Vec<u8>, &'static str)> {
+        let backdrop = self.backdrop.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mime = image_type(&backdrop.1).filter(|_| backdrop.0 == id)?;
+        Some((backdrop.1.clone(), mime))
     }
 
     /// Queues a command for a connected plugin and returns its id.
@@ -321,13 +402,13 @@ mod tests {
             count: 1,
             ..Selection::default()
         };
-        let clean = raw.clone().clean().unwrap();
+        let clean = raw.clone().clean(&Bridge::default()).unwrap();
         assert_eq!(clean.text, "Summer\nSounds\nLive");
         assert_eq!((clean.font, clean.size, clean.color, clean.tracking), (None, None, None, Some(10_000.0)));
-        let kept = Selection { color: Some("#E8c14a".into()), size: Some(72.0), ..raw.clone() }.clean().unwrap();
+        let kept = Selection { color: Some("#E8c14a".into()), size: Some(72.0), ..raw.clone() }.clean(&Bridge::default()).unwrap();
         assert_eq!((kept.color.as_deref(), kept.size), (Some("#E8c14a"), Some(72.0)));
-        assert!(Selection { text: " \r ".into(), ..raw.clone() }.clean().is_none());
-        assert_eq!(Selection { text: "é".repeat(5000), ..raw }.clean().unwrap().text.chars().count(), MAX_TEXT);
+        assert!(Selection { text: " \r ".into(), ..raw.clone() }.clean(&Bridge::default()).is_none());
+        assert_eq!(Selection { text: "é".repeat(5000), ..raw }.clean(&Bridge::default()).unwrap().text.chars().count(), MAX_TEXT);
     }
 
     #[test]
@@ -339,7 +420,7 @@ mod tests {
                 "approximate":["warp","<b>","warp"]}"##,
         )
         .unwrap();
-        let clean = raw.clone().clean().unwrap();
+        let clean = raw.clone().clean(&Bridge::default()).unwrap();
         assert_eq!((clean.leading, clean.align, clean.text_case.as_deref()), (None, None, Some("upper")));
         assert_eq!(clean.features, ["smcp", "liga 0"]);
         assert_eq!((clean.scale_x, clean.scale_y), (Some(10.0), None));
@@ -348,9 +429,40 @@ mod tests {
         assert_eq!(clean.approximate, ["warp"]);
 
         let stroke = |color: &str, width| Some(Stroke { color: color.into(), width });
-        let kept = Selection { align: Some("center".into()), stroke: stroke("#ffffff", 2.0), ..raw.clone() }.clean().unwrap();
+        let kept =
+            Selection { align: Some("center".into()), stroke: stroke("#ffffff", 2.0), ..raw.clone() }.clean(&Bridge::default()).unwrap();
         assert_eq!((kept.align.as_deref(), kept.stroke), (Some("center"), stroke("#ffffff", 2.0)));
-        let none = Selection { stroke: stroke("#ffffff", f64::INFINITY), ..raw }.clean().unwrap();
+        let none = Selection { stroke: stroke("#ffffff", f64::INFINITY), ..raw }.clean(&Bridge::default()).unwrap();
         assert_eq!(none.stroke, None);
+    }
+
+    #[test]
+    fn keeps_the_last_picture_of_the_artboard() {
+        let bridge = Bridge::default();
+        let png = BASE64_STANDARD.encode(b"\x89PNG\r\n\x1a\nfirst");
+        let send = |extra: &str, image: &str| {
+            let json = format!(r#"{{"text":"Summer",{extra}"backdrop":{{"image":"{image}","id":9}}}}"#);
+            serde_json::from_str::<Selection>(&json).unwrap().clean(&bridge).unwrap()
+        };
+        let placed = r#""frame":{"x":-4,"y":10,"width":300,"height":80},"artboard":{"width":800,"height":600},"#;
+
+        let first = send(placed, &png);
+        assert_eq!(first.frame.as_ref().map(|f| (f.x, f.rotation, f.wrap)), Some((-4.0, 0.0, false)));
+        assert_eq!(serde_json::to_value(&first.backdrop).unwrap(), serde_json::json!({ "id": 1 }));
+        assert_eq!(bridge.backdrop(1).map(|(_, mime)| mime), Some("image/png"));
+
+        // Neither base64 nor an image: the selection goes through without a picture.
+        assert_eq!(send(placed, "***").backdrop, None);
+        assert_eq!(send(placed, &BASE64_STANDARD.encode(b"<svg/>")).backdrop, None);
+        // A box without artboard, or an empty one, places nothing.
+        for extra in [r#""frame":{"x":0,"y":0,"width":3,"height":8},"#, &placed.replace("300", "0")] {
+            let selection = send(extra, &png);
+            assert_eq!((selection.frame, selection.artboard, selection.backdrop), (None, None, None));
+        }
+
+        let jpeg = send(placed, &BASE64_STANDARD.encode([0xff, 0xd8, 0xff, 0xe0]));
+        assert_eq!(jpeg.backdrop.map(|b| b.id), Some(2));
+        assert_eq!(bridge.backdrop(1), None);
+        assert_eq!(bridge.backdrop(2).map(|(_, mime)| mime), Some("image/jpeg"));
     }
 }

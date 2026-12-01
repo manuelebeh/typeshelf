@@ -22,6 +22,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 pub const PORT: u16 = 47391;
 const MAX_BODY: u64 = 64 * 1024;
+/// A selection may come with a picture of its artboard.
+const MAX_SELECTION_BODY: u64 = 16 * 1024 * 1024;
 const MAX_FONTS: usize = 500;
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
@@ -73,7 +75,7 @@ pub struct Activity {
 #[derive(Clone, Debug)]
 pub enum Event {
     Activity(Activity),
-    Bridge(Outcome),
+    Bridge(Box<Outcome>),
 }
 
 #[derive(Deserialize)]
@@ -188,6 +190,13 @@ pub fn start(app: AppHandle) {
     }
 }
 
+fn body_limit(url: &str) -> u64 {
+    match url {
+        "/v1/bridge/result" | "/v1/bridge/selection" => MAX_SELECTION_BODY,
+        _ => MAX_BODY,
+    }
+}
+
 fn serve(app: &AppHandle, server: tiny_http::Server) {
     for mut request in server.incoming_requests() {
         let header = |name: &'static str| request.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_string());
@@ -195,9 +204,10 @@ fn serve(app: &AppHandle, server: tiny_http::Server) {
         let token = header("X-Typeshelf-Token");
         let method = request.method().as_str().to_string();
         let url = request.url().to_string();
+        let limit = body_limit(&url);
         let mut body = String::new();
-        let read = request.as_reader().take(MAX_BODY + 1).read_to_string(&mut body);
-        let (code, value, event) = if read.is_err() || body.len() as u64 > MAX_BODY {
+        let read = request.as_reader().take(limit + 1).read_to_string(&mut body);
+        let (code, value, event) = if read.is_err() || body.len() as u64 > limit {
             (413, error("Request too large"), None)
         } else {
             let state = app.state::<AppState>();
@@ -338,17 +348,17 @@ pub fn route(state: &AppState, req: &Request) -> (u16, Value, Option<Event>) {
                 ok: body.ok,
                 error: body.error.map(|e| bridge::clip(&e, 300)),
                 count: body.count,
-                selection: body.selection.and_then(Selection::clean),
+                selection: body.selection.and_then(|s| s.clean(bridge::global())),
             };
-            (200, json!({}), Some(Event::Bridge(outcome)))
+            (200, json!({}), Some(Event::Bridge(Box::new(outcome))))
         }),
         ("POST", "/v1/bridge/selection") => with_body(req, |client, body: SelectionRequest| {
-            let Some(selection) = body.selection.clean() else {
+            let Some(selection) = body.selection.clean(bridge::global()) else {
                 return (400, error("The selection has no text"), None);
             };
             let count = selection.count;
             let outcome = Outcome { client, id: None, kind: bridge::SELECTION, ok: true, error: None, count, selection: Some(selection) };
-            (200, json!({}), Some(Event::Bridge(outcome)))
+            (200, json!({}), Some(Event::Bridge(Box::new(outcome))))
         }),
         ("OPTIONS", _) => (403, error("Browser requests refused"), None),
         _ => (404, error("Unknown route"), None),
@@ -737,6 +747,28 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         assert_eq!(route(&state, &named("/v1/bridge/selection", r#"{"selection":{"text":""}}"#)).0, 400);
+    }
+
+    #[test]
+    fn only_selections_may_be_large() {
+        assert_eq!(body_limit("/v1/fonts/status"), MAX_BODY);
+        assert_eq!(body_limit("/v1/bridge/poll"), MAX_BODY);
+        assert_eq!(body_limit("/v1/bridge/selection"), MAX_SELECTION_BODY);
+        assert_eq!(body_limit("/v1/bridge/result"), MAX_SELECTION_BODY);
+    }
+
+    #[test]
+    fn serves_the_picture_a_plugin_sent() {
+        let state = temp_state();
+        // A PNG signature is enough: nothing here decodes the picture.
+        let body = r#"{"selection":{"text":"Summer","frame":{"x":1,"y":2,"width":30,"height":8},
+            "artboard":{"width":80,"height":60},"backdrop":{"image":"iVBORw0KGgo="}}}"#;
+        let request = Request { client: Some("Backdrop route test"), ..req("POST", "/v1/bridge/selection", body) };
+        let Some(Event::Bridge(outcome)) = route(&state, &request).2 else {
+            panic!("no outcome");
+        };
+        let id = outcome.selection.unwrap().backdrop.unwrap().id;
+        assert_eq!(bridge::global().backdrop(id), Some((b"\x89PNG\r\n\x1a\n".to_vec(), "image/png")));
     }
 
     #[test]
