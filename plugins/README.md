@@ -190,13 +190,13 @@ browser only sends after a CORS preflight that Typeshelf always refuses.
 
 ## Known limits
 
-- Design preview: tried in Photoshop 2026 and Sketch 2026.1 by script, and from the installed
-  panel to the cards in Illustrator 2026, After Effects 2026 and Sketch. **Not tried**: the
-  installed Photoshop panel, and Windows. Only the first selected text is placed and styled. The
-  web view does not set text exactly as the application does: lines are centred on the box of the
-  original, and a wider font runs past it.
-  - Photoshop hides the text in a history state it then discards. No picture while Photoshop is busy
-    (typing in a text layer, a dialog open).
+- Design preview: tried from the installed panel to the cards in Photoshop 2026, Illustrator 2026,
+  After Effects 2026 and Sketch 2026.1. **Not tried**: Windows. Only the first selected text is
+  placed and styled. The web view does not set text exactly as the application does: lines are
+  centred on the box of the original, and a wider font runs past it.
+  - Photoshop hides the text in a history state it then discards, after showing it again: otherwise a
+    later Undo brings it back hidden. No picture while Photoshop is busy (typing in a text layer, a
+    dialog open).
   - Illustrator makes the text transparent for the time of the export, then undoes that step: an
     Undo entry that changes nothing remains.
   - After Effects hides the layers for the time of the `saveFrameToPng` call, in one undo step that
