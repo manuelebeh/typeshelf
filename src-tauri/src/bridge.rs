@@ -131,23 +131,29 @@ pub struct Selection {
     pub scale_x: Option<f64>,
     #[serde(default)]
     pub scale_y: Option<f64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub stroke: Option<Stroke>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub shadow: Option<Shadow>,
     /// Among `APPROXIMATIONS`.
     #[serde(default)]
     pub approximate: Vec<String>,
     /// Where the text is; absent along with `artboard` when the plugin cannot tell.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub frame: Option<Frame>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub artboard: Option<Artboard>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub backdrop: Option<Backdrop>,
     /// Text objects selected.
     #[serde(default)]
     pub count: u32,
+}
+
+/// A part a plugin got wrong (a number it could not compute arrives as null) is left out,
+/// rather than the whole selection refused.
+fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(deserializer: D) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
 }
 
 /// `#rrggbb`.
@@ -459,6 +465,9 @@ mod tests {
             let selection = send(extra, &png);
             assert_eq!((selection.frame, selection.artboard, selection.backdrop), (None, None, None));
         }
+
+        let broken = send(r##""frame":{"x":null,"y":0,"width":3,"height":8},"stroke":{"color":"#000000"},"##, &png);
+        assert_eq!((broken.text.as_str(), broken.frame, broken.stroke), ("Summer", None, None));
 
         let jpeg = send(placed, &BASE64_STANDARD.encode([0xff, 0xd8, 0xff, 0xe0]));
         assert_eq!(jpeg.backdrop.map(|b| b.id), Some(2));
