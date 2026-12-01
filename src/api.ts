@@ -129,11 +129,22 @@ export interface Axis {
   max: number;
 }
 
+/** Vertical measures of a style, in font units (`unitsPerEm` to the em). */
+export interface FaceMetrics {
+  unitsPerEm: number;
+  ascender: number;
+  descender: number;
+  lineGap: number;
+  capHeight: number;
+  xHeight: number;
+}
+
 export interface FaceDetails {
   characters: number[];
   charactersTruncated: boolean;
   features: string[];
   axes: Axis[];
+  metrics: FaceMetrics;
   format: string;
   fileSize: number;
   license: string | null;

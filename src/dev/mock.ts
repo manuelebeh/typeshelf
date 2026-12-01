@@ -139,6 +139,11 @@ function details(id: string): FaceDetails {
     characters: chars,
     charactersTruncated: false,
     features: ["kern", "liga", "onum", "smcp", "ss01", "tnum"],
+    // Proportions that differ a little from one font to the next, so that a comparison shows something.
+    metrics: (() => {
+      const seed = [...f.id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 997, 7);
+      return { unitsPerEm: 1000, ascender: 880 + (seed % 60), descender: -(220 + (seed % 40)), lineGap: seed % 3 ? 0 : 90, capHeight: 680 + (seed % 50), xHeight: 440 + (seed % 120) };
+    })(),
     axes: f.variable
       ? [
           { tag: "wght", name: "Weight", min: 0.48, default: 1, max: 3.2 },

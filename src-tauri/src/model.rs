@@ -209,6 +209,18 @@ pub struct Axis {
     pub max: f32,
 }
 
+/// Vertical measures of a style, in font units (`units_per_em` to the em).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FaceMetrics {
+    pub units_per_em: u16,
+    pub ascender: i16,
+    pub descender: i16,
+    pub line_gap: i16,
+    pub cap_height: i16,
+    pub x_height: i16,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FaceDetails {
@@ -216,6 +228,7 @@ pub struct FaceDetails {
     pub characters_truncated: bool,
     pub features: Vec<String>,
     pub axes: Vec<Axis>,
+    pub metrics: FaceMetrics,
     pub format: String,
     pub file_size: u64,
     pub license: Option<String>,
