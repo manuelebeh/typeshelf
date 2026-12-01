@@ -152,6 +152,10 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
         run: |
           if [ -n "$UPDATER_KEY" ]; then
+            if [ -z "$(jq -r '.plugins.updater.pubkey // empty' src-tauri/tauri.conf.json)" ]; then
+              echo "::error::The update key is configured but plugins.updater.pubkey in tauri.conf.json is empty. Put the public half of the key there."
+              exit 1
+            fi
             echo "UPDATER_ARGS=--config src-tauri/tauri.updater.conf.json" >> "$GITHUB_ENV"
           else
             echo "::notice::No update signing key configured, the release gets no update files."
