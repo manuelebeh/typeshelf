@@ -266,7 +266,8 @@ async function textDetails(doc, layer) {
   const lines = layer.textItem.contents.split(/\r\n|\r|\n/).length;
 
   return {
-    placement: { bounds: rectangle(descriptor.boundsNoEffects || descriptor.bounds), rotation, wrapWidth, height: leading * lines },
+    // The height of the letters, as the bounds measure it: used to find a rotated box again.
+    placement: { bounds: rectangle(descriptor.boundsNoEffects || descriptor.bounds), rotation, wrapWidth, height: leading * (lines - 1) + size * 0.75 },
     size,
     leading,
     align: align ? (align.startsWith("justify") ? "justify" : align) : null,
