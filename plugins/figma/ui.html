@@ -37,7 +37,7 @@ body {
 .fonts li { display: flex; align-items: center; gap: 6px; padding: 5px 0; border-bottom: 1px solid var(--ts-line); }
 .fonts .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip { flex: none; font-size: 10.5px; padding: 1px 6px; border-radius: 9px; background: var(--ts-field); color: var(--ts-muted); }
-.chip.missing { color: var(--ts-orange); }
+.chip.missing, .chip.other { color: var(--ts-orange); }
 .chip.activated, .chip.google { color: var(--ts-green); }
 .chip.unavailable, .chip.error { color: var(--ts-red); }
 .chip.unknown { font-style: italic; }
@@ -73,7 +73,9 @@ body { margin: 0; padding: 8px; background: var(--figma-color-bg, #2c2c2c); colo
  * The host adapter provides:
  *   name                      "Photoshop", "Illustrator"…
  *   call(method, path, body)  → Promise<parsed JSON>, rejects with an Error
- *   documentFonts()           → Promise<{ name, fonts: [{ name, installed }] } | null>
+ *   documentFonts()           → Promise<{ name, fonts: [{ name, installed, version? }] } | null>
+ *                               version: of the font the document was made with, where the
+ *                               application tells it
  *                               installed: true, false, or null when the host cannot tell
  *                               (Typeshelf then asks the operating system)
  *                               appLists: the app lists the font, but its list may be stale
@@ -103,6 +105,10 @@ body { margin: 0; padding: 8px; background: var(--figma-color-bg, #2c2c2c); colo
     "Not found": "Introuvable",
     "Error": "Erreur",
     "To check": "À vérifier",
+    "Other version": "Autre version",
+    "The document uses version {wanted}, this computer {found}": "Le document utilise la version {wanted}, cet ordinateur la {found}",
+    "{n} of another version": "{n} d'une autre version",
+    "{n} of another version (several)": "{n} d'une autre version",
     "Connecting to Typeshelf…": "Connexion à Typeshelf…",
     "Typeshelf connected": "Typeshelf connecté",
     "Typeshelf is not open": "Typeshelf n'est pas ouvert",
@@ -149,6 +155,7 @@ body { margin: 0; padding: 8px; background: var(--figma-color-bg, #2c2c2c); colo
     google: "Google Fonts",
     unavailable: "Not found",
     error: "Error",
+    other: "Other version",
     unknown: "To check",
   };
 
@@ -163,7 +170,8 @@ body { margin: 0; padding: 8px; background: var(--figma-color-bg, #2c2c2c); colo
 
   function create(host, container) {
     var prefs = loadPrefs();
-    var state = { connected: null, connectionError: "", doc: null, results: {}, busy: false, message: "" };
+    // results: what activating did; status: what Typeshelf says of each font of the document.
+    var state = { connected: null, connectionError: "", doc: null, results: {}, status: {}, busy: false, message: "" };
     var checking = false;
     var can = [];
     if (host.applyFont) can.push("apply");
@@ -198,20 +206,29 @@ body { margin: 0; padding: 8px; background: var(--figma-color-bg, #2c2c2c); colo
       });
     }
 
-    function missingNames() {
+    /** Missing fonts, and those Typeshelf can put in the version the document uses. */
+    function toActivate() {
       if (!state.doc) return [];
       return state.doc.fonts
         .filter(function (f) {
-          return f.installed === false;
+          var s = state.status[f.name];
+          return f.installed === false || !!(s && s.otherVersion && s.canMatch);
         })
         .map(function (f) {
-          return f.name;
+          return f.version ? { name: f.name, version: f.version } : { name: f.name };
         });
+    }
+
+    function otherVersion(font) {
+      var r = state.results[font.name];
+      var s = state.status[font.name];
+      return !!((s && s.otherVersion) || (r && r.versionMismatch));
     }
 
     function statusOf(font) {
       var r = state.results[font.name];
       if (typeof font.installed !== "boolean") return "unknown";
+      if (otherVersion(font)) return "other";
       if (font.installed) return r && r.status === "activated" ? (r.source === "google" ? "google" : "activated") : "installed";
       if (!r) return "missing";
       if (r.status === "error") return "error";
@@ -220,8 +237,19 @@ body { margin: 0; padding: 8px; background: var(--figma-color-bg, #2c2c2c); colo
       return r.source === "google" ? "google" : "activated";
     }
 
+    function detailOf(font) {
+      var r = state.results[font.name];
+      if (r && r.message) return r.message;
+      var s = state.status[font.name];
+      if (!s || !s.otherVersion || !s.version) return "";
+      var number = function (v) {
+        return (String(v).match(/\d+(\.\d+)*/) || [""])[0];
+      };
+      return t("The document uses version {wanted}, this computer {found}", { wanted: number(font.version), found: number(s.version) });
+    }
+
     function render() {
-      var missing = missingNames();
+      var missing = toActivate();
       var fonts = state.doc ? state.doc.fonts.slice() : [];
       fonts.sort(function (a, b) {
         return Number(a.installed) - Number(b.installed) || a.name.localeCompare(b.name);
@@ -240,8 +268,8 @@ body { margin: 0; padding: 8px; background: var(--figma-color-bg, #2c2c2c); colo
             fonts
               .map(function (f) {
                 var s = statusOf(f);
-                var r = state.results[f.name];
-                var title = r && r.message ? ' title="' + esc(r.message) + '"' : "";
+                var detail = detailOf(f);
+                var title = detail ? ' title="' + esc(detail) + '"' : "";
                 return '<li><span class="name">' + esc(f.name) + '</span><span class="chip ' + s + '"' + title + ">" + t(STATUS_TEXT[s]) + "</span></li>";
               })
               .join("") +
@@ -294,6 +322,7 @@ body { margin: 0; padding: 8px; background: var(--figma-color-bg, #2c2c2c); colo
         host.documentFonts().then(
           function (doc) {
             if (!state.doc || !doc || state.doc.name !== doc.name) state.results = {};
+            if (!doc) state.status = {};
             state.doc = doc;
           },
           function (e) {
@@ -303,69 +332,80 @@ body { margin: 0; padding: 8px; background: var(--figma-color-bg, #2c2c2c); colo
         ),
         ping(),
       ])
-        .then(resolveUnknown)
+        .then(report)
         .then(function () {
         checking = false;
         render();
-        if (auto && prefs.auto && state.connected && missingNames().some(function (n) {
-          return !state.results[n];
+        if (auto && prefs.auto && state.connected && toActivate().some(function (f) {
+          return !state.results[f.name];
         })) {
           return activate();
         }
       });
     }
 
-    /** Fonts the host cannot judge are checked by Typeshelf against the operating system. */
-    function resolveUnknown() {
-      var unknown = state.doc
-        ? state.doc.fonts.filter(function (f) {
-            return typeof f.installed !== "boolean";
-          })
-        : [];
-      if (!unknown.length || !state.connected) return;
-      return host
-        .call("POST", "/v1/fonts/status", {
-          fonts: unknown.map(function (f) {
-            return f.name;
-          }),
-        })
-        .then(
-          function (res) {
-            var byName = {};
-            (res.results || []).forEach(function (r) {
-              byName[r.name] = r;
-            });
-            unknown.forEach(function (f) {
-              var r = byName[f.name];
-              if (r) f.installed = !!r.available || (!!f.appLists && !r.inLibrary);
-            });
-          },
-          function () {
-            /* stays "To check" */
-          },
-        );
+    /**
+     * Tells Typeshelf every font of the document, which it shows there, and learns which are of
+     * another version. Fonts the host cannot judge are checked against the operating system.
+     */
+    function report() {
+      var doc = state.doc;
+      if (!doc || !doc.fonts.length || !state.connected) return;
+      var fonts = doc.fonts.slice(0, 500).map(function (f) {
+        var asked = { name: f.name, installed: typeof f.installed === "boolean" ? f.installed : null, appLists: !!f.appLists };
+        if (f.version) asked.version = f.version;
+        return asked;
+      });
+      return host.call("POST", "/v1/fonts/status", { document: doc.name, fonts: fonts }).then(
+        function (res) {
+          state.status = {};
+          (res.results || []).forEach(function (r) {
+            state.status[r.name] = r;
+          });
+          doc.fonts.forEach(function (f) {
+            var r = state.status[f.name];
+            if (r && typeof f.installed !== "boolean") f.installed = !!r.available || (!!f.appLists && !r.inLibrary);
+          });
+        },
+        function () {
+          state.status = {}; // unknown fonts stay "To check"
+        },
+      );
     }
 
     function activate() {
-      var names = missingNames();
-      if (!names.length || state.busy) return Promise.resolve();
+      var fonts = toActivate();
+      if (!fonts.length || state.busy) return Promise.resolve();
       state.busy = true;
       state.message = "";
       render();
       return host
-        .call("POST", "/v1/fonts/activate", { fonts: names, scope: prefs.scope, google: prefs.google })
+        .call("POST", "/v1/fonts/activate", {
+          fonts: fonts,
+          document: state.doc.name,
+          scope: prefs.scope,
+          google: prefs.google,
+        })
         .then(
           function (res) {
-            (res.results || []).forEach(function (r) {
+            var results = res.results || [];
+            results.forEach(function (r) {
               state.results[r.name] = r;
             });
-            var done = (res.results || []).filter(function (r) {
+            var done = results.filter(function (r) {
               return r.status === "activated" || r.status === "active" || r.status === "system";
+            });
+            var left = fonts.length - done.length;
+            var other = done.filter(function (r) {
+              return r.versionMismatch;
             }).length;
-            var left = names.length - done;
-            state.message = done
-              ? t(done > 1 ? "{n} fonts activated" : "{n} font activated", { n: done }) +
-                (left ? ", " + t(left > 1 ? "{n} not found (several)" : "{n} not found", { n: left }) : "") +
+            var count = function (n, one, many) {
+              return t(n > 1 ? many : one, { n: n });
+            };
+            state.message = done.length
+              ? count(done.length, "{n} font activated", "{n} fonts activated") +
+                (other ? ", " + count(other, "{n} of another version", "{n} of another version (several)") : "") +
+                (left ? ", " + count(left, "{n} not found", "{n} not found (several)") : "") +
                 "."
               : t(prefs.google ? "None of these fonts is in Typeshelf or on Google Fonts" : "None of these fonts is in Typeshelf") + ".";
           },

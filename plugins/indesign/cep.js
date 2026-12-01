@@ -71,7 +71,8 @@
 
   /**
    * Reads the answer of the host scripts: the document name on the first line, then one line
-   * per font, "1" (installed), "0" (missing) or "?" (unknown), a tab, and the PostScript name.
+   * per font, "1" (installed), "0" (missing) or "?" (unknown), a tab, the PostScript name and,
+   * where the application tells it, another tab and the version.
    */
   function parseFonts(result) {
     if (!result) return null;
@@ -81,7 +82,10 @@
       name: name,
       fonts: lines.filter(Boolean).map(function (line) {
         var flag = line.charAt(0);
-        return { installed: flag === "1" ? true : flag === "0" ? false : null, name: line.slice(2) };
+        var parts = line.slice(2).split("\t");
+        var font = { installed: flag === "1" ? true : flag === "0" ? false : null, name: parts[0] };
+        if (parts[1]) font.version = parts[1];
+        return font;
       }),
     };
   }

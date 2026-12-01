@@ -446,9 +446,30 @@ Object.assign(commands, {
       { name: "Photoshop", document: "Poster.psd", can: ["apply", "selection"] },
       { name: "Illustrator", document: "Logo.ai", can: ["apply", "selection"] },
     ].slice(0, Number(new URLSearchParams(location.search).get("apps") ?? 1)),
+  // ?document=1 sends the card of a document, as a plugin would.
+  document_reports: () => [],
   bridge_apply: () => answer("apply"),
   bridge_request_selection: () => answer("selection"),
 });
+
+const documentFont = (name: string, state: string, more: object = {}) => ({
+  name, state, family: null, version: null, wantedVersion: null, replaced: null, source: null, inLibrary: false, message: null, ...more,
+});
+const demoDocument = {
+  open: true,
+  activated: false,
+  report: {
+    client: "Illustrator",
+    document: "Poster.ai",
+    updatedAt: 0,
+    fonts: [
+      documentFont("ClientBrand-Black", "missing"),
+      documentFont("Lora-Bold", "otherVersion", { version: "Version 2.100", wantedVersion: "Version 3.000", family: "Lora" }),
+      documentFont("Inter-Regular", "activated", { version: "4.000", source: "library", replaced: "3.019", family: "Inter" }),
+      documentFont("Helvetica", "available", { version: "17.0" }),
+    ],
+  },
+};
 
 (window as any).__TAURI_INTERNALS__ = {
   metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
@@ -469,6 +490,9 @@ Object.assign(commands, {
     if (cmd === "plugin:event|listen") {
       const { event, handler } = args as { event: string; handler: number };
       listeners.set(event, handler);
+      if (event === "document-fonts" && new URLSearchParams(location.search).has("document")) {
+        setTimeout(() => callbacks.get(handler)?.({ event, id: 0, payload: demoDocument }), 600);
+      }
     }
     if (cmd.startsWith("plugin:")) return ++callbackId;
     const handler = commands[cmd];

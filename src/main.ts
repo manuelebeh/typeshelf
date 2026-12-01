@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceDetails, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Insights, type Library, type LibraryInfo, type PluginActivity, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
+import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceDetails, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type DocumentReport, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
 import {
   categoryLabel,
   classOf,
@@ -684,16 +684,100 @@ async function removePlugin(id: string, button: HTMLButtonElement) {
   renderPluginList();
 }
 
-/** A plugin activated fonts for a document: refresh the library and say so. */
-function onPluginActivity(activity: PluginActivity) {
-  const parts = [];
-  if (activity.activated.length) parts.push(tn(activity.activated.length, "{n} font activated", "{n} fonts activated"));
-  if (activity.missing.length) {
-    const names = activity.missing.slice(0, 3).join(", ") + (activity.missing.length > 3 ? "…" : "");
-    parts.push(tn(activity.missing.length, "{n} font not found ({names})", "{n} fonts not found ({names})", { names }));
+/** The fonts of the documents the plugins reported lately, most recent first. */
+let documentReports: DocumentReport[] = [];
+/** The document whose card is shown. */
+let shownDocument: { client: string; document: string | null } | null = null;
+
+const reportKey = (r: { client: string; document: string | null }) => `${r.client}\n${r.document ?? ""}`;
+const reportTitle = (r: DocumentReport) => (r.document ? `${r.client} · ${r.document}` : r.client);
+const shortVersion = (version: string | null) => version?.match(/\d+(\.\d+)*/)?.[0] ?? "";
+
+/** A plugin reported or activated the fonts of a document. */
+function onDocumentChange({ report, open, activated }: DocumentChange) {
+  documentReports = [report, ...documentReports.filter((r) => reportKey(r) !== reportKey(report))];
+  const dialog = $<HTMLDialogElement>("#document-dialog");
+  if (dialog.open && shownDocument && reportKey(shownDocument) === reportKey(report)) renderDocumentCard(report);
+  else if (open && !dialog.open) {
+    // Not over a window the user is busy with.
+    if (document.querySelector("dialog[open]")) toast(t("Fonts to check: {document}", { document: reportTitle(report) }), false, 6000);
+    else showDocumentCard(report);
   }
-  toast(`${activity.client} : ${parts.join(" · ")}`, activity.activated.length === 0, 6000);
-  reload();
+  if (activated) reload();
+  else if (isInsights()) renderList();
+}
+
+function showDocumentCard(report: DocumentReport) {
+  hideMenu();
+  renderDocumentCard(report);
+  $<HTMLDialogElement>("#document-dialog").showModal();
+}
+
+const documentGroups = (): [string, DocumentFont["state"][]][] => [
+  [t("Missing"), ["missing", "error"]],
+  [t("Other version"), ["otherVersion"]],
+  [t("Not activated"), ["inactive"]],
+  [t("Activated by Typeshelf"), ["activated"]],
+  [t("Already available"), ["available"]],
+];
+
+function documentSummary(report: DocumentReport): string {
+  const count = (...states: DocumentFont["state"][]) => report.fonts.filter((f) => states.includes(f.state)).length;
+  const parts = [tn(report.fonts.length, "{n} font", "{n} fonts")];
+  const activated = count("activated");
+  if (activated) parts.push(tn(activated, "{n} activated", "{n} activated (several)"));
+  const missing = count("missing", "error");
+  if (missing) parts.push(tn(missing, "{n} missing", "{n} missing (several)"));
+  const inactive = count("inactive");
+  if (inactive) parts.push(tn(inactive, "{n} not activated", "{n} not activated (several)"));
+  const other = count("otherVersion");
+  if (other) parts.push(tn(other, "{n} of another version", "{n} of another version (several)"));
+  return parts.join(" · ");
+}
+
+function documentFontDetail(font: DocumentFont): string {
+  if (font.state === "otherVersion") {
+    return t("The document uses version {wanted}, this computer has {found}", {
+      wanted: shortVersion(font.wantedVersion),
+      found: shortVersion(font.version),
+    });
+  }
+  if (font.state === "error") return font.message ?? "";
+  const parts = [];
+  if (font.state === "activated") parts.push(font.source === "google" ? "Google Fonts" : t("From the library"));
+  if (font.replaced) parts.push(t("replaces version {version}", { version: shortVersion(font.replaced) }));
+  return parts.join(", ");
+}
+
+function renderDocumentCard(report: DocumentReport) {
+  shownDocument = { client: report.client, document: report.document };
+  const badge = pluginBadge(report.client.toLowerCase().replace(/ /g, "-"));
+  $("#document-head").innerHTML = `${badge}<div><h2>${esc(report.document ?? report.client)}</h2>
+    <p class="muted small">${esc(report.document ? `${report.client} · ` : "")}${esc(documentSummary(report))}</p></div>`;
+  const row = (font: DocumentFont) => {
+    const version = shortVersion(font.version);
+    const detail = documentFontDetail(font);
+    const family = font.family && libraryFamilyFor(font.family) ? font.family : null;
+    return `<li class="${font.state}">
+      <span class="document-name"><span class="mono">${esc(font.name)}</span>${detail ? `<span class="muted small">${esc(detail)}</span>` : ""}</span>
+      <span class="muted small mono">${version ? `v${esc(version)}` : ""}</span>
+      ${family ? `<button type="button" class="link" data-family="${esc(family)}">${t("Show in library")}</button>` : ""}
+    </li>`;
+  };
+  const list = $("#document-fonts");
+  // Kept open across updates of the card.
+  const unfolded = !!list.querySelector("details[open]");
+  list.innerHTML = documentGroups()
+    .map(([title, states]) => {
+      const fonts = report.fonts.filter((f) => states.includes(f.state));
+      if (!fonts.length) return "";
+      const heading = `${esc(title)} <span class="muted">${fonts.length}</span>`;
+      const rows = `<ul>${fonts.map(row).join("")}</ul>`;
+      return states.includes("available")
+        ? `<details${unfolded || fonts.length === report.fonts.length ? " open" : ""}><summary>${heading}</summary>${rows}</details>`
+        : `<section><h3>${heading}</h3>${rows}</section>`;
+    })
+    .join("");
 }
 
 function syncGoogleStatus() {
@@ -1650,6 +1734,17 @@ function renderInsightsOverview(data: Insights): string {
             ${card("duplicates", t("Duplicates"), data.groups.length, t("fonts present in several files"))}
           </div>`
         : `<p class="muted">${t("No duplicates: every font comes from a single file.")}</p>`
+    }
+    ${
+      documentReports.length
+        ? `<h2 class="insights-heading">${t("Documents")}</h2>
+           <ul class="document-list">${documentReports
+             .map(
+               (r) => `<li><button data-insights="document" data-key="${esc(reportKey(r))}">
+                 <span>${esc(reportTitle(r))}</span><span class="muted small">${esc(documentSummary(r))}</span></button></li>`,
+             )
+             .join("")}</ul>`
+        : ""
     }`;
 }
 
@@ -1744,6 +1839,11 @@ function insightsClick(target: HTMLElement) {
   if (action === "select") return menuBelow(el, selectMenu());
   if (action === "trash") return void trashSelected();
   if (action === "reveal") return void revealItemInDir(el.dataset.file!).catch((e) => toast(String(e), true));
+  if (action === "document") {
+    const report = documentReports.find((r) => reportKey(r) === el.dataset.key);
+    if (report) showDocumentCard(report);
+    return;
+  }
   if (action === "retry") {
     state.insightsError = null;
     loadInsights(true);
@@ -2031,6 +2131,19 @@ function renderDesignButton() {
   button.querySelector(".design-label")!.textContent = label;
 }
 
+/** The entries that open the card of the documents reported lately. */
+function documentMenu(): MenuItem[] {
+  if (!documentReports.length) return [];
+  return [
+    { label: t("Fonts of the document"), header: true },
+    ...documentReports.slice(0, 5).map((r) => ({
+      label: reportTitle(r),
+      icon: pluginBadge(r.client.toLowerCase().replace(/ /g, "-")),
+      action: () => showDocumentCard(r),
+    })),
+  ];
+}
+
 /** One application: its text is asked at once. Otherwise a menu picks one, or says what to open. */
 async function onDesignButton(button: HTMLElement) {
   await refreshDesignApps();
@@ -2044,10 +2157,12 @@ async function onDesignButton(button: HTMLElement) {
       ? [
           { label: t("Preview the selected text of"), header: true },
           ...designApps.map((a) => ({ label: appTitle(a), icon: appBadge(a), action: () => requestSelection(a.name) })),
+          ...documentMenu(),
         ]
       : [
           { label: t("Open a design app with the Typeshelf plugin"), header: true },
           { label: t("In Adobe apps, open the Typeshelf panel"), header: true },
+          ...documentMenu(),
           {
             label: t("Plugin settings…"),
             action: () => {
@@ -3000,6 +3115,11 @@ function wire() {
   });
 
   $("#design-button").addEventListener("click", (e) => onDesignButton(e.currentTarget as HTMLElement));
+  // With one application a click previews at once: the documents are on the right click.
+  $("#design-button").addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    if (documentReports.length) menuBelow(e.currentTarget as HTMLElement, documentMenu());
+  });
   $("#design-bar").addEventListener("click", (e) => {
     const action = (e.target as HTMLElement).closest<HTMLElement>("[data-design]")?.dataset.design;
     if (action === "close") closeDesign();
@@ -3260,8 +3380,20 @@ async function start() {
       (e) => toast(String(e), true),
     );
   });
-  listen<PluginActivity>("plugin-activity", (e) => onPluginActivity(e.payload)).catch(() => {
+  listen<DocumentChange>("document-fonts", (e) => onDocumentChange(e.payload)).catch(() => {
     /* not running inside Tauri */
+  });
+  api.documentReports().then(
+    (reports) => (documentReports = reports),
+    () => {
+      /* not running inside Tauri */
+    },
+  );
+  $("#document-fonts").addEventListener("click", (e) => {
+    const family = (e.target as HTMLElement).closest<HTMLElement>("[data-family]")?.dataset.family;
+    if (!family) return;
+    $<HTMLDialogElement>("#document-dialog").close();
+    showInLibrary(family);
   });
   listen<BridgeResult>("bridge-result", (e) => onBridgeResult(e.payload)).catch(() => {
     /* not running inside Tauri */

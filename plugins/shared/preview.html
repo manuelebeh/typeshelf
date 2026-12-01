@@ -20,8 +20,19 @@
               setTimeout(() => {
                 if (method === "GET") return resolve({ app: "Typeshelf", api: 1 });
                 if (path.startsWith("/v1/bridge/")) return resolve({ commands: [] });
+                if (path === "/v1/fonts/status")
+                  return resolve({
+                    results: body.fonts.map(({ name }) => ({
+                      name,
+                      available: installed.has(name),
+                      inLibrary: false,
+                      otherVersion: name === "ArialMT",
+                      canMatch: false,
+                      version: "Version 7.01",
+                    })),
+                  });
                 resolve({
-                  results: body.fonts.map((name) =>
+                  results: body.fonts.map(({ name }) =>
                     name.startsWith("Lora")
                       ? (installed.add(name), { name, status: "activated", source: "google", family: "Lora" })
                       : { name, status: "missing" },
@@ -29,7 +40,7 @@
                 });
               }, 500),
             ),
-          documentFonts: async () => ({ name: "Affiche.psd", fonts: doc.map((name) => ({ name, installed: installed.has(name) })) }),
+          documentFonts: async () => ({ name: "Affiche.psd", fonts: doc.map((name) => ({ name, installed: installed.has(name), version: "6.90" })) }),
           onDocumentChange() {},
           applyFont: async () => ({ count: 1 }),
           selection: async () => ({

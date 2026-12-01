@@ -193,10 +193,35 @@ export interface PluginInstallOutcome {
   debugMode: boolean;
 }
 
-export interface PluginActivity {
+/** One font of a document open in a design application. */
+export interface DocumentFont {
+  name: string;
+  state: "available" | "activated" | "inactive" | "missing" | "otherVersion" | "error";
+  family: string | null;
+  /** Of the copy in use, or of the one that would be. */
+  version: string | null;
+  wantedVersion: string | null;
+  /** Version turned off so that the right one could be used. */
+  replaced: string | null;
+  source: "library" | "google" | null;
+  inLibrary: boolean;
+  message: string | null;
+}
+
+export interface DocumentReport {
   client: string;
-  activated: string[];
-  missing: string[];
+  document: string | null;
+  fonts: DocumentFont[];
+  updatedAt: number;
+}
+
+/** A plugin reported or activated the fonts of a document. */
+export interface DocumentChange {
+  report: DocumentReport;
+  /** Something not shown yet: the card opens on its own. */
+  open: boolean;
+  /** Fonts were turned on or off. */
+  activated: boolean;
 }
 
 /** A design application whose Typeshelf plugin is running. */
@@ -292,6 +317,7 @@ export const api = {
   pluginsList: () => invoke<PluginInstallState[]>("plugins_list"),
   pluginInstall: (id: string) => invoke<PluginInstallOutcome>("plugin_install", { id }),
   pluginUninstall: (id: string) => invoke<PluginInstallState>("plugin_uninstall", { id }),
+  documentReports: () => invoke<DocumentReport[]>("document_reports"),
   bridgeApps: () => invoke<ConnectedApp[]>("bridge_apps"),
   bridgeApply: (client: string, psName: string) => invoke<number>("bridge_apply", { client, psName }),
   bridgeRequestSelection: (client: string) => invoke<number>("bridge_request_selection", { client }),

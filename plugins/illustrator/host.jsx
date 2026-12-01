@@ -1,7 +1,8 @@
 /*
  * ExtendScript side of the Typeshelf panel for Illustrator.
  * Returns the document name on the first line, then one line per font used:
- * "1<TAB>PostScriptName" when Illustrator renders it, "?<TAB>PostScriptName" otherwise.
+ * "1<TAB>PostScriptName" when Illustrator renders it, "?<TAB>PostScriptName" otherwise, followed
+ * by "<TAB>version" when the document's metadata records one (stFnt:versionString).
  *
  * Illustrator raises an error ('GFKU') when a script reads the font of text whose font is
  * missing, so the list comes mainly from the document's XMP metadata, where Illustrator
@@ -33,9 +34,16 @@ function typeshelfDocumentFonts() {
   } catch (e) {
     /* no metadata */
   }
-  var re = /<stFnt:fontName>([^<]+)<\/stFnt:fontName>/g;
-  var m;
-  while ((m = re.exec(xmp)) !== null) add(m[1]);
+  // One list item per font: its name and version are read from the same one.
+  var versions = {};
+  var items = xmp.split("</rdf:li>");
+  for (var n = 0; n < items.length; n++) {
+    var named = /<stFnt:fontName>([^<]+)<\/stFnt:fontName>/.exec(items[n]);
+    if (!named) continue;
+    add(named[1]);
+    var version = /<stFnt:versionString>([^<]+)<\/stFnt:versionString>/.exec(items[n]);
+    if (version) versions[named[1]] = version[1].replace(/[\t\r\n]+/g, " ");
+  }
 
   // One font per text frame is enough here: missing fonts are already in the metadata.
   var frames = doc.textFrames;
@@ -50,7 +58,10 @@ function typeshelfDocumentFonts() {
   }
 
   var lines = [doc.name];
-  for (var k = 0; k < names.length; k++) lines.push((rendered[names[k]] ? "1" : "?") + "\t" + names[k]);
+  for (var k = 0; k < names.length; k++) {
+    var line = (rendered[names[k]] ? "1" : "?") + "\t" + names[k];
+    lines.push(versions[names[k]] ? line + "\t" + versions[names[k]] : line);
+  }
   return lines.join("\n");
 }
 

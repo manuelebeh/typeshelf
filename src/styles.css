@@ -611,6 +611,18 @@ dialog input[type="text"] { width: 100%; }
 
 /* ------------------------------------------------ settings */
 
+dialog.document-card { width: 560px; max-width: calc(100vw - 40px); }
+.document-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.document-head h2 { margin: 0; overflow-wrap: anywhere; }
+.document-head p { margin: 2px 0 0; }
+.document-fonts { max-height: min(420px, 60vh); overflow-y: auto; }
+.document-fonts h3, .document-fonts summary { margin: 10px 0 4px; font-size: 12px; font-weight: 600; }
+.document-fonts ul { list-style: none; margin: 0; padding: 0; }
+.document-fonts li { display: flex; align-items: center; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.document-fonts li.missing .mono:first-child, .document-fonts li.error .mono:first-child, .document-fonts li.otherVersion .mono:first-child { color: var(--orange); }
+.document-name { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.document-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.document-list button { width: 100%; display: flex; justify-content: space-between; gap: 12px; text-align: left; }
 dialog.settings { width: 600px; padding: 0; overflow: hidden; }
 .settings-head { background: var(--sidebar); border-bottom: 1px solid var(--line); padding: 14px 0 10px; text-align: center; }
 .settings-head h2 { margin: 0 0 10px; font-size: 13px; }
