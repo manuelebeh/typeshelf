@@ -74,6 +74,12 @@
     <div id="drop-overlay" class="drop-overlay" hidden><div data-i18n>Drop your fonts to import them</div></div>
     <div id="menu" class="menu" hidden></div>
     <div id="toast" class="toast" hidden></div>
+    <div id="update-banner" class="update-banner" role="status" hidden>
+      <span id="update-text"></span>
+      <button type="button" id="update-install" class="primary"></button>
+      <button type="button" id="update-notes" data-i18n>What's new</button>
+      <button type="button" id="update-later" data-i18n>Later</button>
+    </div>
 
     <dialog id="prompt-dialog">
       <form method="dialog">
@@ -157,6 +163,15 @@
             <span class="form-label" data-i18n>Layout</span>
             <div class="form-field">
               <label class="check"><input id="setting-inspector" type="checkbox" /> <span data-i18n>Open the details when selecting a family</span></label>
+            </div>
+          </div>
+          <div class="form-row">
+            <span class="form-label" data-i18n>Updates</span>
+            <div class="form-field">
+              <label class="check"><input id="setting-updates" type="checkbox" /> <span data-i18n>Check for updates automatically</span></label>
+              <button type="button" id="update-check" data-i18n>Check now</button>
+              <p class="hint" id="update-status" role="status"></p>
+              <p class="hint" data-i18n>Typeshelf asks GitHub for the latest release, at most once a day. Nothing about your fonts or documents is sent.</p>
             </div>
           </div>
         </section>

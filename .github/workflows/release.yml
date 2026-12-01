@@ -4,11 +4,24 @@ name: Release
 # by hand. A tag with a suffix, such as v1.0.0-rc.1, makes a pre-release.
 # Running the workflow by hand builds the same files as downloadable artifacts and publishes nothing.
 #
-# macOS signing and notarization use these secrets of the `release` environment, on tag builds only. Without them the
-# app is signed ad hoc, and macOS asks to confirm its first launch.
+# Everything below is optional, and each part turns itself on when its secret exists. These belong to the `release`
+# environment.
+#
+# macOS signing and notarization, on tag builds only. Without them the app is signed ad hoc, and macOS asks to confirm
+# its first launch.
 #   DEVELOPER_ID_CERT_P12      the Developer ID Application certificate and key, base64-encoded
 #   DEVELOPER_ID_CERT_PASSWORD the password of that .p12
 #   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   for notarization (an app-specific password)
+#
+# Automatic updates. The key signs every installer, and the app only accepts an update signed by it. Create it with
+# `npx tauri signer generate -w typeshelf.key`, put its public half in `plugins.updater.pubkey` of tauri.conf.json, and
+# keep a backup of the private one: without it no installed copy can ever update. With the key, the release also gets
+# the `.sig` files and the `latest.json` the app reads (the last job below). Without it there is no update.
+#   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+#
+# Windows signing with SignPath, on tag builds only (see .signpath/README.md). Without it the Windows build is not
+# signed, and SmartScreen warns on the first launch.
+#   SIGNPATH_API_TOKEN (secret) and SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG, SIGNPATH_POLICY_SLUG (variables)
 on:
   push:
     tags: ['v*']
@@ -45,16 +58,48 @@ jobs:
             fi
           done
 
+  # The three builds add their files to one draft release. Each creating it would race.
+  draft:
+    name: Draft release
+    needs: version
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # creates the draft release
+    outputs:
+      id: ${{ steps.draft.outputs.id }}
+    steps:
+      - name: Create the draft release, unless a run already did
+        id: draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          id="$(gh api "repos/$GH_REPO/releases" --paginate --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -1)"
+          if [ -z "$id" ]; then
+            prerelease=false
+            case "$TAG" in *-*) prerelease=true ;; esac
+            gh release create "$TAG" --draft --verify-tag --prerelease="$prerelease" --title "Typeshelf $TAG" \
+              --notes "See the [README](https://github.com/$GH_REPO#install) for the first launch on each system."
+            id="$(gh api "repos/$GH_REPO/releases" --paginate --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -1)"
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build (${{ matrix.name }})
-    needs: version
-    # The version check is skipped on manual runs.
-    if: always() && (needs.version.result == 'success' || needs.version.result == 'skipped')
+    needs: [version, draft]
+    # The version check and the draft are skipped on manual runs.
+    if: >-
+      always()
+      && (needs.version.result == 'success' || needs.version.result == 'skipped')
+      && (needs.draft.result == 'success' || needs.draft.result == 'skipped')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     environment: release
     permissions:
-      contents: write # creates the draft release and uploads the files
+      contents: write # uploads the files to the draft release
     strategy:
       fail-fast: false
       matrix:
@@ -98,6 +143,27 @@ jobs:
 
       - run: npm ci
 
+      # The secrets only go to the steps that use them, never to `npm ci` and the like.
+      - name: Find out which signing is configured
+        shell: bash
+        env:
+          UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          SIGNPATH_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if [ -n "$UPDATER_KEY" ]; then
+            echo "UPDATER_ARGS=--config src-tauri/tauri.updater.conf.json" >> "$GITHUB_ENV"
+          else
+            echo "::notice::No update signing key configured, the release gets no update files."
+          fi
+          if [ "$RUNNER_OS" = Windows ] && [ "$REF_TYPE" = tag ]; then
+            if [ -n "$SIGNPATH_TOKEN" ]; then
+              echo "SIGNPATH=true" >> "$GITHUB_ENV"
+            else
+              echo "::notice::No SignPath token configured, the Windows build will not be signed."
+            fi
+          fi
+
       - name: Import the signing certificate
         if: runner.os == 'macOS' && github.ref_type == 'tag'
         env:
@@ -134,15 +200,157 @@ jobs:
           fi
 
       - name: Build and upload
+        if: runner.os != 'Windows'
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-          releaseName: Typeshelf ${{ github.ref_name }}
-          releaseDraft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          releaseBody: |
-            See the [README](https://github.com/manuelebeh/typeshelf#install) for the first launch on each system.
-          args: ${{ matrix.args }}
+          releaseId: ${{ needs.draft.outputs.id }}
+          # The last job writes latest.json, because the Windows files do not come from this action.
+          uploadUpdaterJson: false
+          args: ${{ matrix.args }} ${{ env.UPDATER_ARGS }}
           uploadWorkflowArtifacts: ${{ github.event_name == 'workflow_dispatch' }}
+
+      # Windows is built in two steps so that SignPath can sign the executable before it goes into the installers, then the
+      # installers themselves. The action cannot do that.
+      - name: Build the executable (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: npx tauri build --no-bundle
+
+      - name: Send the executable to SignPath
+        if: env.SIGNPATH == 'true'
+        id: unsigned-exe
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-exe
+          path: src-tauri/target/release/typeshelf.exe
+          if-no-files-found: error
+
+      - name: Sign the executable
+        if: env.SIGNPATH == 'true'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: exe
+          github-artifact-id: ${{ steps.unsigned-exe.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed/exe
+
+      - name: Put the signed executable back
+        if: env.SIGNPATH == 'true'
+        shell: bash
+        run: cp signed/exe/typeshelf.exe src-tauri/target/release/typeshelf.exe
+
+      - name: Build the installers (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx tauri bundle $UPDATER_ARGS
+
+      - name: Send the installers to SignPath
+        if: env.SIGNPATH == 'true'
+        id: unsigned-installers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-installers
+          path: |
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+      - name: Sign the installers
+        if: env.SIGNPATH == 'true'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: installers
+          github-artifact-id: ${{ steps.unsigned-installers.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed/installers
+
+      # Signing a file changes it, so the update signatures made while bundling no longer match: they are made again.
+      - name: Put the signed installers back
+        if: env.SIGNPATH == 'true'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          bundle=src-tauri/target/release/bundle
+          find signed/installers -name '*.msi' -exec cp {} "$bundle/msi/" \;
+          find signed/installers -name '*-setup.exe' -exec cp {} "$bundle/nsis/" \;
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            version="$(jq -r .version package.json)"
+            for file in "$bundle"/msi/*.msi "$bundle"/nsis/*-setup.exe; do
+              npx tauri signer sign --app-version "$version" "$file"
+            done
+          fi
+
+      - name: Upload the Windows files
+        if: runner.os == 'Windows' && github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          shopt -s nullglob
+          bundle=src-tauri/target/release/bundle
+          gh release upload "$TAG" "$bundle"/msi/*.msi "$bundle"/msi/*.msi.sig "$bundle"/nsis/*-setup.exe "$bundle"/nsis/*-setup.exe.sig --clobber
+
+      - name: Keep the Windows files (manual run)
+        if: runner.os == 'Windows' && github.ref_type != 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installers
+          path: |
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/msi/*.msi.sig
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            src-tauri/target/release/bundle/nsis/*-setup.exe.sig
+
+  # The app looks for its updates in latest.json, next to the installers. It is written last, once every build has
+  # added its files, so a release never points at a platform that is missing.
+  manifest:
+    name: Update manifest
+    needs: build
+    if: github.event_name == 'push' && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # adds latest.json to the draft release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Write latest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir sigs
+          gh release download "$TAG" --pattern '*.sig' --dir sigs || true
+          if ! ls sigs/*.sig > /dev/null 2>&1; then
+            echo "::notice::The release has no update signatures, so there is no latest.json."
+            exit 0
+          fi
+          node tools/updater-manifest.mjs --tag "$TAG" --repo "$GH_REPO" --dir sigs --out latest.json \
+            --require darwin-aarch64,darwin-x86_64,windows-x86_64,linux-x86_64
+          gh release upload "$TAG" latest.json --clobber

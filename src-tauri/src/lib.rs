@@ -11,6 +11,7 @@ mod machine;
 mod model;
 mod plugin_api;
 mod plugin_install;
+mod updates;
 mod versions;
 
 use library::journal::Op;
@@ -902,6 +903,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .register_uri_scheme_protocol("tsfont", |ctx, request| serve_font(ctx.app_handle(), request.uri().path()))
         .register_uri_scheme_protocol("tsdesign", |_, request| serve_backdrop(request.uri().path()))
         .setup(|app| {
@@ -910,6 +912,7 @@ pub fn run() {
             reset_temporary(&state);
             reconcile_with_system(&state);
             app.manage(state);
+            app.manage(updates::Pending::default());
             // Windows and Linux pass the file that was double-clicked as an argument.
             request_open(app.handle(), std::env::args_os().skip(1).map(PathBuf::from));
             // Warm the system font list so the sidebar fills quickly.
@@ -970,6 +973,8 @@ pub fn run() {
             bridge_apps,
             bridge_apply,
             bridge_request_selection,
+            updates::update_check,
+            updates::update_install,
         ])
         .build(tauri::generate_context!())
         .expect("failed to start Typeshelf");
