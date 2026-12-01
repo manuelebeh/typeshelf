@@ -9,7 +9,8 @@ Typeshelf:
 
 - **Apply a font**: right-click a family or a style in Typeshelf, *Apply in Photoshop*. The font is
   activated until Typeshelf quits if need be, then set on the selected text, as one undo step.
-- **Preview in your design**: the toolbar button in Typeshelf, or *Preview in Typeshelf* in the
+- **Preview in your design**: the toolbar button in Typeshelf, which names the connected
+  application (or lists them when there are several), or *Preview in Typeshelf* in the
   panel (in Sketch, in **Plugins ▸ Typeshelf**), shows the selected text in every family with its lines,
   color, spacing, leading, alignment, case, OpenType settings, glyph scaling, outline and shadow.
   The cards frame it on its whole **artboard** (or composition), on the **area** around it, or show

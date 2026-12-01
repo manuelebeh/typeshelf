@@ -440,7 +440,12 @@ function answer(kind: BridgeResult["kind"]): number {
   return id;
 }
 Object.assign(commands, {
-  bridge_apps: () => [{ name: "Photoshop", document: "Poster.psd", can: ["apply", "selection"] }],
+  // ?apps=0 or ?apps=2 shows the design button without an application, or with two.
+  bridge_apps: () =>
+    [
+      { name: "Photoshop", document: "Poster.psd", can: ["apply", "selection"] },
+      { name: "Illustrator", document: "Logo.ai", can: ["apply", "selection"] },
+    ].slice(0, Number(new URLSearchParams(location.search).get("apps") ?? 1)),
   bridge_apply: () => answer("apply"),
   bridge_request_selection: () => answer("selection"),
 });
