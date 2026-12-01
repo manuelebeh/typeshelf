@@ -2,9 +2,10 @@
 //! replaying the library's journals, so it can be thrown away at any time.
 
 use crate::library::journal::{Event, FaceData, FileRef, Op};
-use crate::model::{Collection, Face, SmartSet, Tag};
+use crate::model::{Collection, Face, FaceVersion, SmartSet, Tag};
+use crate::versions;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row, Transaction};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::time::Duration;
 
@@ -42,6 +43,18 @@ const SCHEMA: &str = "
     );
     CREATE INDEX face_family ON face(family);
     CREATE INDEX face_path ON face(path);
+    CREATE TABLE face_version (
+        face_id TEXT NOT NULL REFERENCES face(id) ON DELETE CASCADE,
+        path TEXT NOT NULL,
+        face_index INTEGER NOT NULL,
+        version TEXT,
+        glyph_count INTEGER NOT NULL,
+        width INTEGER NOT NULL,
+        features TEXT NOT NULL,
+        imported_on TEXT,
+        PRIMARY KEY (face_id, path, face_index)
+    );
+    CREATE INDEX face_version_path ON face_version(path);
     CREATE TABLE collection (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL);
     CREATE TABLE collection_face (
         collection_id TEXT NOT NULL REFERENCES collection(id) ON DELETE CASCADE,
@@ -59,7 +72,8 @@ const SCHEMA: &str = "
     CREATE TABLE face_alias (alias TEXT PRIMARY KEY, id TEXT NOT NULL);
 ";
 
-const TABLES: &[&str] = &["collection_face", "face_tag", "face", "collection", "tag", "smart_set", "deleted_tag", "face_alias"];
+const TABLES: &[&str] =
+    &["collection_face", "face_tag", "face_version", "face", "collection", "tag", "smart_set", "deleted_tag", "face_alias"];
 
 /// What replaying needs to know about this computer.
 pub struct Here<'a> {
@@ -111,19 +125,54 @@ impl Db {
     pub fn faces(&self) -> R<Vec<Face>> {
         let mut stmt = self.conn.prepare("SELECT * FROM face").map_err(err)?;
         let rows = stmt.query_map([], face_from_row).map_err(err)?;
-        rows.collect::<Result<_, _>>().map_err(err)
+        self.with_versions(rows.collect::<Result<_, _>>().map_err(err)?)
+    }
+
+    fn with_versions(&self, mut faces: Vec<Face>) -> R<Vec<Face>> {
+        // A cache an earlier build left, of a library that is not open, has no such table.
+        let exists: bool =
+            self.conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'face_version')", [], |r| r.get(0)).map_err(err)?;
+        if !exists {
+            return Ok(faces);
+        }
+        let mut stmt = self.conn.prepare("SELECT * FROM face_version ORDER BY rowid").map_err(err)?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>("face_id")?, version_from_row(r)?))).map_err(err)?;
+        let mut found: HashMap<String, Vec<FaceVersion>> = HashMap::new();
+        for row in rows {
+            let (id, version) = row.map_err(err)?;
+            found.entry(id).or_default().push(version);
+        }
+        if !found.is_empty() {
+            for face in &mut faces {
+                face.versions = found.remove(&face.id).unwrap_or_default();
+            }
+        }
+        Ok(faces)
     }
 
     pub fn face(&self, id: &str) -> R<Option<Face>> {
         let mut stmt = self.conn.prepare("SELECT * FROM face WHERE id = ?1").map_err(err)?;
         let mut rows = stmt.query_map([id], face_from_row).map_err(err)?;
-        rows.next().transpose().map_err(err)
+        let face = rows.next().transpose().map_err(err)?;
+        Ok(self.with_versions(face.into_iter().collect())?.pop())
     }
 
-    pub fn known_ps_names(&self) -> R<HashSet<String>> {
-        let mut stmt = self.conn.prepare("SELECT ps_name FROM face").map_err(err)?;
-        let rows = stmt.query_map([], |r| r.get(0)).map_err(err)?;
-        rows.collect::<Result<_, _>>().map_err(err)
+    /// The version strings kept under each PostScript name.
+    pub fn known_versions(&self) -> R<HashMap<String, Vec<Option<String>>>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT ps_name, version FROM face
+                 UNION ALL SELECT f.ps_name, v.version FROM face_version v JOIN face f ON f.id = v.face_id",
+            )
+            .map_err(err)?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))).map_err(err)?;
+        let mut known: HashMap<String, Vec<Option<String>>> = HashMap::new();
+        for row in rows {
+            let (name, version) = row.map_err(err)?;
+            known.entry(name).or_default().push(version);
+        }
+        Ok(known)
     }
 
     pub fn faces_of_families(&self, families: &[String]) -> R<Vec<Face>> {
@@ -135,11 +184,12 @@ impl Db {
                 faces.push(face.map_err(err)?);
             }
         }
-        Ok(faces)
+        self.with_versions(faces)
     }
 
     pub fn path_in_use(&self, path: &str) -> R<bool> {
-        self.conn.query_row("SELECT EXISTS(SELECT 1 FROM face WHERE path = ?1)", [path], |r| r.get(0)).map_err(err)
+        let sql = "SELECT EXISTS(SELECT 1 FROM face WHERE path = ?1) OR EXISTS(SELECT 1 FROM face_version WHERE path = ?1)";
+        self.conn.query_row(sql, [path], |r| r.get(0)).map_err(err)
     }
 
     // ---- Collections, tags, smart sets ----
@@ -203,19 +253,28 @@ fn apply(tx: &Transaction, op: &Op, here: &Here) -> rusqlite::Result<()> {
             }
         }
         Op::FaceRepoint { id, file, face_index, version, glyph_count, width, features } => {
+            let id = entry(tx, id)?;
+            let path = file.resolve(here.root).to_string_lossy().into_owned();
+            // Repointing to a version the library keeps swaps it with the default one.
+            let kept =
+                tx.execute("DELETE FROM face_version WHERE face_id = ?1 AND path = ?2 AND face_index = ?3", params![id, path, face_index])?;
+            if kept > 0 {
+                tx.execute(
+                    "INSERT OR REPLACE INTO face_version (face_id, path, face_index, version, glyph_count, width, features, imported_on)
+                     SELECT id, path, face_index, version, glyph_count, width, features, imported_on FROM face WHERE id = ?1",
+                    [&id],
+                )?;
+            }
             tx.execute(
                 "UPDATE face SET path = ?1, face_index = ?2, version = ?3, glyph_count = ?4, width = ?5, features = ?6,
                      imported_on = ?7 WHERE id = ?8",
-                params![
-                    file.resolve(here.root).to_string_lossy(),
-                    face_index,
-                    version,
-                    glyph_count,
-                    width,
-                    features.join(" "),
-                    imported_on(file, here),
-                    entry(tx, id)?
-                ],
+                params![path, face_index, version, glyph_count, width, features.join(" "), imported_on(file, here), id],
+            )?;
+        }
+        Op::FaceVersionRemove { id, file, face_index } => {
+            tx.execute(
+                "DELETE FROM face_version WHERE face_id = ?1 AND path = ?2 AND face_index = ?3",
+                params![entry(tx, id)?, file.resolve(here.root).to_string_lossy(), face_index],
             )?;
         }
         Op::FaceStar { ids, starred } => {
@@ -299,12 +358,14 @@ fn imported_on(file: &FileRef, here: &Here) -> Option<String> {
 }
 
 fn insert_face(tx: &Transaction, face: &FaceData, here: &Here) -> rusqlite::Result<()> {
-    // One entry per PostScript name: the first import wins, and later ids stand for it.
+    // One entry per PostScript name: the first import wins, and later ids stand for it. Another
+    // version of the font is kept with the entry.
     let existing: Option<String> =
         tx.prepare_cached("SELECT id FROM face WHERE ps_name = ?1")?.query_row([&face.ps_name], |r| r.get(0)).optional()?;
     if let Some(existing) = existing {
         if existing != face.id {
             tx.execute("INSERT OR REPLACE INTO face_alias (alias, id) VALUES (?1, ?2)", params![face.id, existing])?;
+            insert_version(tx, &existing, face, here)?;
         }
         return Ok(());
     }
@@ -342,6 +403,45 @@ fn insert_face(tx: &Transaction, face: &FaceData, here: &Here) -> rusqlite::Resu
     Ok(())
 }
 
+/// Keeps `face` as another version of the entry `id`, unless that version is there already.
+fn insert_version(tx: &Transaction, id: &str, face: &FaceData, here: &Here) -> rusqlite::Result<()> {
+    let kept: Vec<Option<String>> = tx
+        .prepare_cached("SELECT version FROM face WHERE id = ?1 UNION ALL SELECT version FROM face_version WHERE face_id = ?1")?
+        .query_map([id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    if !versions::is_new(kept.iter().map(Option::as_deref), face.version.as_deref()) {
+        return Ok(());
+    }
+    tx.prepare_cached(
+        "INSERT OR IGNORE INTO face_version (face_id, path, face_index, version, glyph_count, width, features, imported_on)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )?
+    .execute(params![
+        id,
+        face.file.resolve(here.root).to_string_lossy(),
+        face.face_index,
+        face.version,
+        face.glyph_count,
+        face.width,
+        face.features.join(" "),
+        imported_on(&face.file, here),
+    ])?;
+    Ok(())
+}
+
+fn version_from_row(r: &Row) -> rusqlite::Result<FaceVersion> {
+    Ok(FaceVersion {
+        path: r.get("path")?,
+        face_index: r.get("face_index")?,
+        version: r.get("version")?,
+        glyph_count: r.get("glyph_count")?,
+        width: r.get("width")?,
+        features: r.get::<_, String>("features")?.split_whitespace().map(str::to_owned).collect(),
+        available: true,
+        imported_on: r.get("imported_on")?,
+    })
+}
+
 fn face_from_row(r: &Row) -> rusqlite::Result<Face> {
     Ok(Face {
         id: r.get("id")?,
@@ -368,5 +468,6 @@ fn face_from_row(r: &Row) -> rusqlite::Result<Face> {
         added_at: r.get("added_at")?,
         available: true,
         imported_on: r.get("imported_on")?,
+        versions: Vec::new(),
     })
 }

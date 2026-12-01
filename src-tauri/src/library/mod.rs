@@ -11,6 +11,7 @@ pub mod migrate;
 use crate::db::{Db, Here};
 use crate::fonts;
 use crate::model::Face;
+use crate::versions;
 use journal::{Clock, Event, FaceData, FileRef, Op};
 use manifest::Manifest;
 use std::collections::{HashMap, HashSet};
@@ -33,6 +34,15 @@ pub struct Opener<'a> {
     pub head: &'a Path,
     /// This computer asked to only read the library.
     pub view_only: bool,
+}
+
+/// What [`Session::add_faces`] took in.
+#[derive(Debug, Default, PartialEq)]
+pub struct Added {
+    /// Fonts the library did not have.
+    pub fonts: usize,
+    /// Other versions of fonts it had.
+    pub versions: usize,
 }
 
 pub struct OpenLibrary {
@@ -194,9 +204,10 @@ impl Session {
             let was_connected = std::mem::replace(&mut self.connected, false);
             return Ok(was_connected.then(Vec::new));
         }
-        let before: HashSet<String> = self.db.faces()?.into_iter().map(|f| f.path).collect();
+        let files = |db: &Db| -> R<HashSet<String>> { Ok(db.faces()?.iter().flat_map(Face::paths).cloned().collect()) };
+        let before = files(&self.db)?;
         self.load()?;
-        let after: HashSet<String> = self.db.faces()?.into_iter().map(|f| f.path).collect();
+        let after = files(&self.db)?;
         Ok(Some(before.difference(&after).cloned().collect()))
     }
 
@@ -320,17 +331,27 @@ impl Session {
         FileRef::new(&self.root, &self.device_id, path, fonts::is_system_path(path))
     }
 
-    /// Adds the faces whose PostScript name is new. Returns how many that was.
-    pub fn add_faces(&mut self, faces: &[Face]) -> R<usize> {
-        let mut known: HashSet<String> = self.known_ps_names()?;
-        let ops: Vec<Op> = faces
-            .iter()
-            .filter(|f| known.insert(f.ps_name.clone()))
-            .map(|f| Op::FaceAdd(Box::new(face_data(f, self.file_ref(Path::new(&f.path))))))
-            .collect();
-        let added = ops.len();
+    /// Adds the faces whose PostScript name is new, and other versions of those there.
+    pub fn add_faces(&mut self, faces: &[Face]) -> R<Added> {
+        let mut known = self.known_versions()?;
+        let mut added = Added::default();
+        let mut ops = Vec::new();
+        for face in faces {
+            let kept = known.entry(face.ps_name.clone()).or_default();
+            if !versions::is_new(kept.iter().map(Option::as_deref), face.version.as_deref()) {
+                continue;
+            }
+            *(if kept.is_empty() { &mut added.fonts } else { &mut added.versions }) += 1;
+            kept.push(face.version.clone());
+            ops.push(Op::FaceAdd(Box::new(face_data(face, self.file_ref(Path::new(&face.path))))));
+        }
         self.commit(ops)?;
         Ok(added)
+    }
+
+    /// Drops one of the other versions of a font.
+    pub fn remove_version_op(&self, id: &str, path: &str, face_index: u32) -> Op {
+        Op::FaceVersionRemove { id: id.into(), file: self.file_ref(Path::new(path)), face_index }
     }
 
     /// Points a library face at another copy of the same font. Its id is kept, and with it
@@ -471,6 +492,7 @@ pub(crate) mod tests {
             added_at: 1,
             available: true,
             imported_on: None,
+            versions: Vec::new(),
         };
         Op::FaceAdd(Box::new(face_data(&face, FileRef::Inside { rel: format!("Fonts/{id}.ttf") })))
     }
@@ -545,6 +567,79 @@ pub(crate) mod tests {
         let library = shared.open("c");
         assert!(library.lock().tags().unwrap().is_empty());
         assert!(library.lock().collections().unwrap().is_empty());
+    }
+
+    /// `face`, as another version of the same font.
+    pub(crate) fn versioned(id: &str, ps_name: &str, version: &str) -> Op {
+        let mut op = face(id, ps_name);
+        if let Op::FaceAdd(data) = &mut op {
+            data.version = Some(version.into());
+        }
+        op
+    }
+
+    /// Default version, then the others, with the file each comes from.
+    fn kept(library: &OpenLibrary) -> Vec<(String, Option<String>)> {
+        let faces = library.lock().faces().unwrap();
+        let name = |path: &str| Path::new(path).file_stem().unwrap().to_string_lossy().into_owned();
+        faces.iter().flat_map(Face::copies).map(|f| (name(&f.path), f.version)).collect()
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
+        list.iter().map(|(file, version)| (file.to_string(), Some(version.to_string()))).collect()
+    }
+
+    #[test]
+    fn another_version_stays_with_the_same_entry() {
+        let shared = Shared::new();
+        // Two computers imported different versions, and one of them the same again.
+        shared.write("a", &[(1, 10, versioned("one", "Inter-Regular", "1.0"))]);
+        shared.write(
+            "b",
+            &[
+                (1, 11, versioned("two", "Inter-Regular", "2.0")),
+                (2, 12, versioned("again", "Inter-Regular", "Version 2.000")),
+                (3, 13, Op::FaceStar { ids: vec!["two".into()], starred: true }),
+            ],
+        );
+        let library = shared.open("c");
+        let faces = library.lock().faces().unwrap();
+        assert_eq!(faces.iter().map(|f| (f.id.as_str(), f.starred)).collect::<Vec<_>>(), [("one", true)]);
+        assert_eq!(kept(&library), pairs(&[("one", "1.0"), ("two", "2.0")]));
+        let file = faces[0].versions[0].path.clone();
+        assert!(library.lock().path_in_use(&file).unwrap());
+        assert_eq!(library.lock().known_versions().unwrap()["Inter-Regular"].len(), 2);
+
+        // Removing the font takes its versions along.
+        library.lock().commit(vec![Op::FaceRemove { ids: vec!["one".into()] }]).unwrap();
+        assert!(library.lock().faces().unwrap().is_empty() && !library.lock().path_in_use(&file).unwrap());
+    }
+
+    #[test]
+    fn the_default_version_is_swapped_by_repointing_and_others_can_be_dropped() {
+        let shared = Shared::new();
+        shared.write("a", &[(1, 10, versioned("one", "Inter-Regular", "1.0")), (2, 11, versioned("two", "Inter-Regular", "2.0"))]);
+        let library = shared.open("c");
+        let repoint = |library: &OpenLibrary| {
+            let face = library.lock().faces().unwrap().remove(0);
+            let other = face.copies().nth(1).unwrap();
+            let op = library.lock().repoint_op(&face.id, &other);
+            library.lock().commit(vec![op]).unwrap();
+        };
+        repoint(&library);
+        assert_eq!(kept(&library), pairs(&[("two", "2.0"), ("one", "1.0")]));
+        // Another computer reads the same.
+        assert_eq!(kept(&shared.open("d")), pairs(&[("two", "2.0"), ("one", "1.0")]));
+
+        let old = library.lock().faces().unwrap()[0].versions[0].path.clone();
+        let op = library.lock().remove_version_op("one", &old, 0);
+        library.lock().commit(vec![op]).unwrap();
+        assert_eq!(kept(&shared.open("d")), pairs(&[("two", "2.0")]));
+        // The default version is not dropped this way, even by a computer that saw it elsewhere.
+        let default = library.lock().faces().unwrap()[0].path.clone();
+        let op = library.lock().remove_version_op("one", &default, 0);
+        library.lock().commit(vec![op]).unwrap();
+        assert_eq!(kept(&library), pairs(&[("two", "2.0")]));
     }
 
     #[test]

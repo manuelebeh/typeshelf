@@ -10,7 +10,7 @@ use crate::activation::Activator;
 use crate::bridge::{self, Outcome, Selection};
 use crate::documents::{Change, DocumentFont};
 use crate::library::manage;
-use crate::model::{Face, Scope};
+use crate::model::{every_copy, Face, Scope};
 use crate::versions::{self, Fit};
 use crate::{activation, current, fonts, google, google_cache, import_blocking, machine, now, system_scan, AppState};
 use serde::{Deserialize, Serialize};
@@ -564,6 +564,8 @@ fn library_faces(state: &AppState) -> Vec<Face> {
     let open = current(state);
     let mut faces = open.lock().faces().unwrap_or_default();
     faces.extend(manage::faces_elsewhere(&state.data_dir, &machine(state), &open.id).unwrap_or_default());
+    // Each version a library keeps is a copy of its own, the default one first.
+    let mut faces = every_copy(&faces);
     faces.retain(|f| Path::new(&f.path).exists());
     faces
 }
@@ -643,7 +645,7 @@ pub fn font_status(state: &AppState, wanted: &[Wanted]) -> Vec<FontStatus> {
         .collect()
 }
 
-fn activate_path(state: &AppState, system: &Activator, path: &str, scope: Scope) -> Result<(), String> {
+pub(crate) fn activate_path(state: &AppState, system: &Activator, path: &str, scope: Scope) -> Result<(), String> {
     let machine = machine(state);
     let previous = machine.scope_of(path)?;
     if previous != scope {
@@ -658,7 +660,7 @@ fn activate_path(state: &AppState, system: &Activator, path: &str, scope: Scope)
 }
 
 /// The PostScript names a font file holds.
-fn names_in(path: &str, library: &[Face]) -> BTreeSet<String> {
+pub(crate) fn names_in(path: &str, library: &[Face]) -> BTreeSet<String> {
     let read = fonts::scan(Path::new(path), 0).unwrap_or_default();
     let recorded = library.iter().filter(|f| f.path == path).map(|f| f.ps_name.clone());
     read.into_iter().filter(|f| !f.family.starts_with('.')).map(|f| f.ps_name).chain(recorded).collect()
@@ -878,7 +880,7 @@ fn fetch_from_google(
             }
         };
         let errors: Vec<String> = paths.iter().filter_map(|p| activate_path(state, &Activator::SYSTEM, p, scope).err()).collect();
-        let library = current(state).lock().faces().unwrap_or_default();
+        let library = every_copy(&current(state).lock().faces().unwrap_or_default());
         let known: BTreeSet<&str> = library.iter().filter(|f| paths.contains(&f.path)).map(|f| f.ps_name.as_str()).collect();
         let version_of = |name: &str| {
             library.iter().find(|f| paths.contains(&f.path) && f.ps_name.eq_ignore_ascii_case(name)).and_then(|f| f.version.clone())
@@ -1168,6 +1170,28 @@ mod tests {
         assert_eq!((other.status, other.version_mismatch, other.replaced), ("active", true, None));
         assert!(other.message.unwrap().contains("version 3"));
         assert_eq!(scope_of(&state, &v2), Scope::Temporary);
+    }
+
+    #[test]
+    fn activates_a_version_kept_in_the_same_library() {
+        let name = "TypeshelfSame-Regular";
+        let data = std::env::temp_dir().join(format!("typeshelf-api-{}", uuid::Uuid::new_v4()));
+        let state = AppState::for_tests(&data);
+        let [v1, v2] = ["1.0", "2.0"].map(|version| {
+            let path = current(&state).fonts_dir().join(format!("{version}.ttf"));
+            std::fs::write(&path, b"font").unwrap();
+            let mut copy = face(&path, name, version);
+            copy.id = version.into();
+            current(&state).lock().add_faces(&[copy]).unwrap();
+            path.to_string_lossy().into_owned()
+        });
+        let on = |version: &str| activate_with(&state, &NOTHING, &[wanted(name, version)], Scope::Temporary, false).remove(0);
+
+        // The default version answers when none is asked for.
+        assert_eq!(activate_with(&state, &NOTHING, &[Wanted::named(name)], Scope::Temporary, false)[0].version.as_deref(), Some("1.0"));
+        assert_eq!((on("2.0").status, scope_of(&state, &v1), scope_of(&state, &v2)), ("activated", Scope::None, Scope::Temporary));
+        assert_eq!((on("1.0").replaced.as_deref(), scope_of(&state, &v2)), (Some("2.0"), Scope::None));
+        let _ = std::fs::remove_dir_all(data);
     }
 
     #[test]

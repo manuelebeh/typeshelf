@@ -197,6 +197,7 @@ fn faces(old: &Connection) -> R<Vec<Face>> {
             added_at: r.get("added_at")?,
             available: true,
             imported_on: None,
+            versions: Vec::new(),
         })
     })?;
     for file in faces.chunk_by_mut(|a, b| a.path == b.path) {

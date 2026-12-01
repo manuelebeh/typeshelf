@@ -36,6 +36,53 @@ pub struct Face {
     pub available: bool,
     /// The other computer that imported a font it kept outside the library.
     pub imported_on: Option<String>,
+    /// Other versions of this font the library keeps. The fields above are the default one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub versions: Vec<FaceVersion>,
+}
+
+/// Another version of a library font: what differs from the default one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FaceVersion {
+    pub path: String,
+    pub face_index: u32,
+    pub version: Option<String>,
+    pub glyph_count: u16,
+    pub width: u16,
+    pub features: Vec<String>,
+    pub available: bool,
+    pub imported_on: Option<String>,
+}
+
+impl Face {
+    /// This font as each of the versions kept: the default one first.
+    pub fn copies(&self) -> impl Iterator<Item = Face> + '_ {
+        let default = Face { versions: Vec::new(), ..self.clone() };
+        let others = self.versions.iter().map(|v| Face {
+            path: v.path.clone(),
+            face_index: v.face_index,
+            version: v.version.clone(),
+            glyph_count: v.glyph_count,
+            width: v.width,
+            features: v.features.clone(),
+            available: v.available,
+            imported_on: v.imported_on.clone(),
+            versions: Vec::new(),
+            ..self.clone()
+        });
+        std::iter::once(default).chain(others)
+    }
+
+    /// The files of every version.
+    pub fn paths(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.path).chain(self.versions.iter().map(|v| &v.path))
+    }
+}
+
+/// One face per file kept: each version of each font.
+pub fn every_copy(faces: &[Face]) -> Vec<Face> {
+    faces.iter().flat_map(Face::copies).collect()
 }
 
 /// A label applied to families. Manual tags list their faces explicitly; smart tags
@@ -140,6 +187,8 @@ pub struct Library {
 #[serde(rename_all = "camelCase")]
 pub struct ImportSummary {
     pub imported: usize,
+    /// Other versions of fonts already there, kept beside them.
+    pub versions: usize,
     pub skipped: usize,
     pub failures: Vec<String>,
 }

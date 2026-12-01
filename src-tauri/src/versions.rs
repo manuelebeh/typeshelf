@@ -30,6 +30,12 @@ pub fn fit(wanted: Option<&str>, found: Option<&str>) -> Fit {
     }
 }
 
+/// Whether `version` is none of those already kept: each can be told apart from it. A number
+/// that cannot be read makes it a duplicate.
+pub fn is_new<'a>(kept: impl IntoIterator<Item = Option<&'a str>>, version: Option<&str>) -> bool {
+    kept.into_iter().all(|k| fit(k, version) == Fit::Different)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -42,6 +48,15 @@ mod tests {
         assert_eq!(key("10").as_deref(), Some("10"));
         assert_eq!(key("v1.5.2 beta").as_deref(), Some("1.5.2"));
         assert_eq!(key("unknown"), None);
+    }
+
+    #[test]
+    fn a_version_is_new_when_it_differs_from_all_those_kept() {
+        assert!(is_new([], None));
+        assert!(is_new([Some("1.0"), Some("2.0")], Some("3.0")));
+        assert!(!is_new([Some("1.0"), Some("2.0")], Some("Version 2.000")));
+        assert!(!is_new([Some("1.0")], None));
+        assert!(!is_new([None], Some("2.0")));
     }
 
     #[test]
