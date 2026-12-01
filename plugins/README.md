@@ -34,8 +34,8 @@ button of the toolbar, or from **Insights ▸ Documents**.
 24.5+. Photoshop, Sketch and Figma only give names. With a version, Typeshelf activates the copy of
 that version, and turns off another version it had turned on itself (a permanent activation stays
 permanent; a collection holding other styles is left alone). A font installed on the system is never
-touched: the difference is only shown. A library holds one copy of each font, so the other version
-has to be in another library.
+touched: the difference is only shown. The versions are those the libraries keep: import the other
+one into any of them.
 
 The panels follow the system language (English, or French on a French system).
 
