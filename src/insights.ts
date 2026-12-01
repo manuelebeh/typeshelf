@@ -26,13 +26,14 @@ const RULES: Record<SelectRule, (copy: DuplicateCopy, group: DuplicateGroup) => 
 
 /**
  * Adds to `selected` the files of `shown` that match `rule`. A rule never picks a protected
- * file, nor one holding a font found nowhere else, and always leaves one copy of every font.
+ * file, a version the library keeps, nor one holding a font found nowhere else, and always
+ * leaves one copy of every font.
  */
 export function selectByRule(rule: SelectRule, shown: DuplicateGroup[], all: DuplicateGroup[], selected: Set<string>): Set<string> {
   const next = new Set(selected);
   for (const group of shown) {
     for (const copy of group.copies) {
-      if (copy.trashable && copy.otherFacesRedundant && RULES[rule](copy, group)) next.add(copy.path);
+      if (copy.trashable && !copy.kept && copy.otherFacesRedundant && RULES[rule](copy, group)) next.add(copy.path);
     }
   }
   for (const group of all) {

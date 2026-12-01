@@ -2,7 +2,8 @@
 //! only way to remove the extra ones. Nothing is deleted unless the interface asks for it.
 
 use crate::library::journal::Op;
-use crate::model::{Face, Scope};
+use crate::model::{every_copy, Face, Scope};
+use crate::versions::{self, Fit};
 use crate::{activation, current, fonts, invalidate_system, machine, system_scan, AppState};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -60,6 +61,8 @@ pub struct FontCopy {
     pub active: bool,
     pub scope: Scope,
     pub trashable: bool,
+    /// A version the library keeps on purpose: not an extra copy.
+    pub kept: bool,
     pub faces_in_file: usize,
     /// Every font in this file also exists in another file, so removing it loses nothing.
     pub other_faces_redundant: bool,
@@ -101,10 +104,22 @@ pub fn compute(library: &[Face], activation: &HashMap<String, Scope>, system: &[
     let mut canonical: HashMap<&str, Option<PathBuf>> = HashMap::new();
     let mut seen = HashSet::new();
     let mut by_name: BTreeMap<&str, Vec<&Face>> = BTreeMap::new();
+    // Every version of the fonts that have several: the library keeps them on purpose.
+    let on_purpose: HashSet<(PathBuf, u32)> = library
+        .iter()
+        .filter(|f| !f.versions.is_empty())
+        .flat_map(Face::copies)
+        .filter_map(|f| Some((fs::canonicalize(&f.path).ok()?, f.face_index)))
+        .collect();
+    let mut kept: HashSet<(&str, u32)> = HashSet::new();
+    let library = every_copy(library);
     for face in library.iter().chain(system) {
         let real = canonical.entry(face.path.as_str()).or_insert_with(|| fs::canonicalize(&face.path).ok());
         // A file that is gone is not a copy anymore.
         let Some(real) = real.clone() else { continue };
+        if on_purpose.contains(&(real.clone(), face.face_index)) {
+            kept.insert((face.path.as_str(), face.face_index));
+        }
         if seen.insert((real, face.face_index)) {
             by_name.entry(face.ps_name.as_str()).or_default().push(face);
         }
@@ -134,8 +149,11 @@ pub fn compute(library: &[Face], activation: &HashMap<String, Scope>, system: &[
         }
     }
 
+    let kept_in = |found: &[&Face]| found.iter().filter(|f| kept.contains(&(f.path.as_str(), f.face_index))).count();
     let mut groups: Vec<Group> = by_name
         .iter()
+        // Versions kept side by side are only worth a look when they are on together.
+        .filter(|(_, found)| found.len() > kept_in(found).max(1) || found.iter().filter(|f| is_active(&f.path)).count() > 1)
         .map(|(name, found)| {
             let copies: Vec<FontCopy> = found
                 .iter()
@@ -157,6 +175,7 @@ pub fn compute(library: &[Face], activation: &HashMap<String, Scope>, system: &[
                         active: is_active(&face.path),
                         scope: activation.get(&face.path).copied().unwrap_or(Scope::None),
                         trashable: location != Location::System,
+                        kept: kept.contains(&(face.path.as_str(), face.face_index)),
                         faces_in_file: names.len(),
                         other_faces_redundant: names.iter().all(|n| by_name.contains_key(n.as_str())),
                     }
@@ -173,10 +192,22 @@ pub fn compute(library: &[Face], activation: &HashMap<String, Scope>, system: &[
         .collect();
     groups.sort_by_cached_key(|g| (g.family.to_lowercase(), g.style.to_lowercase()));
 
-    let extra_copies = groups.iter().map(|g| g.copies.len() - 1).sum();
-    let kept: HashSet<&str> = groups.iter().filter_map(|g| g.copies.iter().max_by_key(|c| c.file_size)).map(|c| c.path.as_str()).collect();
-    let extra: HashMap<&str, u64> =
-        groups.iter().flat_map(|g| &g.copies).filter(|c| !kept.contains(c.path.as_str())).map(|c| (c.path.as_str(), c.file_size)).collect();
+    let extra_copies = groups.iter().map(|g| g.copies.len() - g.copies.iter().filter(|c| c.kept).count().max(1)).sum();
+    // What stays: the versions kept, else the largest copy.
+    let stays: HashSet<&str> = groups
+        .iter()
+        .flat_map(|g| {
+            let largest = (!g.copies.iter().any(|c| c.kept)).then(|| g.copies.iter().max_by_key(|c| c.file_size)).flatten();
+            g.copies.iter().filter(|c| c.kept).chain(largest)
+        })
+        .map(|c| c.path.as_str())
+        .collect();
+    let extra: HashMap<&str, u64> = groups
+        .iter()
+        .flat_map(|g| &g.copies)
+        .filter(|c| !stays.contains(c.path.as_str()))
+        .map(|c| (c.path.as_str(), c.file_size))
+        .collect();
     let extra_bytes = extra.values().sum();
 
     Insights { faces, active_faces, groups, extra_copies, extra_bytes }
@@ -210,7 +241,7 @@ pub fn trash_copies(
                 && !file.components().any(|c| c == Component::ParentDir)
                 && match location {
                     Location::Library | Location::User => true,
-                    Location::Imported => library.iter().any(|f| &f.path == path),
+                    Location::Imported => library.iter().any(|f| f.paths().any(|p| p == path)),
                     Location::System => false,
                 };
             if !allowed {
@@ -218,7 +249,7 @@ pub fn trash_copies(
                 continue;
             }
             // Removing it would change the library: refuse before touching the file.
-            if session.read_only() && (location == Location::Library || library.iter().any(|f| &f.path == path)) {
+            if session.read_only() && (location == Location::Library || library.iter().any(|f| f.paths().any(|p| p == path))) {
                 errors.push(format!("{name}: this library is view-only"));
                 continue;
             }
@@ -235,11 +266,27 @@ pub fn trash_copies(
 
             let mut ops = Vec::new();
             let mut dropped = Vec::new();
-            for face in library.iter().filter(|f| &f.path == path) {
-                let other =
-                    scan.all.iter().find(|c| c.ps_name == face.ps_name && !requested.contains(&c.path) && Path::new(&c.path).exists());
-                match other {
-                    Some(copy) => ops.push(session.repoint_op(&face.id, copy)),
+            for face in &library {
+                for version in face.versions.iter().filter(|v| &v.path == path) {
+                    ops.push(session.remove_version_op(&face.id, path, version.face_index));
+                }
+                if &face.path != path {
+                    continue;
+                }
+                // Another file of the same version, else another version the library keeps,
+                // else whatever else is installed.
+                let stays = |c: &Face| !requested.contains(&c.path) && Path::new(&c.path).exists();
+                let installed = || scan.all.iter().filter(|c| c.ps_name == face.ps_name && stays(c));
+                let same = installed().find(|c| versions::fit(face.version.as_deref(), c.version.as_deref()) != Fit::Different);
+                let stored = face.copies().skip(1).find(|c| stays(c));
+                match same.cloned().or(stored).or_else(|| installed().next().cloned()) {
+                    Some(copy) => {
+                        ops.push(session.repoint_op(&face.id, &copy));
+                        // Repointing to a version kept the old file as one: it is gone.
+                        if face.versions.iter().any(|v| v.path == copy.path && v.face_index == copy.face_index) {
+                            ops.push(session.remove_version_op(&face.id, path, face.face_index));
+                        }
+                    }
                     None => dropped.push(face.id.clone()),
                 }
             }
@@ -259,6 +306,7 @@ pub fn trash_copies(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::FaceVersion;
     use crate::SystemScan;
     use std::sync::Arc;
 
@@ -309,6 +357,7 @@ mod tests {
                 added_at: 0,
                 available: true,
                 imported_on: None,
+                versions: Vec::new(),
             }
         }
     }
@@ -361,6 +410,64 @@ mod tests {
         let copies = &found.groups[0].copies;
         assert_eq!((copies[0].faces_in_file, copies[0].other_faces_redundant), (1, true));
         assert_eq!((copies[1].faces_in_file, copies[1].other_faces_redundant), (2, false));
+    }
+
+    #[test]
+    fn versions_kept_are_not_extra_copies() {
+        let sandbox = Sandbox::new();
+        let version = |file: &str, number: &str, size| Face { version: Some(number.into()), ..sandbox.face(file, "A", size) };
+        let (v1, v2) = (version("library/a.ttf", "1.0", 100), version("library/a 2.ttf", "2.0", 300));
+        let other = v2.copies().next().unwrap();
+        let mut entry = v1.clone();
+        entry.versions = vec![FaceVersion {
+            path: other.path,
+            face_index: 0,
+            version: other.version,
+            glyph_count: 1,
+            width: 5,
+            features: Vec::new(),
+            available: true,
+            imported_on: None,
+        }];
+
+        let found = compute(std::slice::from_ref(&entry), &HashMap::new(), &[], &sandbox.roots);
+        assert_eq!((found.faces, found.groups.len(), found.extra_copies, found.extra_bytes), (1, 0, 0, 0));
+
+        // On together, they are worth a look, though nothing is extra.
+        let both = HashMap::from([(v1.path.clone(), Scope::Temporary), (v2.path.clone(), Scope::Temporary)]);
+        let found = compute(std::slice::from_ref(&entry), &both, &[], &sandbox.roots);
+        assert_eq!((found.groups.len(), found.groups[0].conflict, found.extra_copies), (1, true, 0));
+
+        // A copy outside the library is extra; the versions are not.
+        let installed = version("user/a.ttf", "1.0", 900);
+        let found = compute(std::slice::from_ref(&entry), &HashMap::new(), &[installed], &sandbox.roots);
+        assert_eq!((found.extra_copies, found.extra_bytes), (1, 900));
+        assert_eq!(found.groups[0].copies.iter().map(|c| c.kept).collect::<Vec<_>>(), [true, true, false]);
+    }
+
+    #[test]
+    fn trashing_a_version_keeps_the_font_with_the_others() {
+        let sandbox = Sandbox::new();
+        let version = |file: &str, number: &str| Face { version: Some(number.into()), ..sandbox.face(file, "A", 100) };
+        let all = [version("library/1.ttf", "1.0"), version("library/2.ttf", "2.0"), version("library/3.ttf", "3.0")];
+        let state = AppState::for_tests(&sandbox.root.join("state"));
+        current(&state).lock().add_faces(&all).unwrap();
+        *state.system.write().unwrap() = Some(Arc::new(SystemScan::new(Vec::new())));
+        let trash = |file: &Face| {
+            trash_copies(&state, &sandbox.roots, vec![file.path.clone()], |p| fs::remove_file(p).map_err(|e| e.to_string())).unwrap()
+        };
+        let kept = || {
+            let faces = current(&state).lock().faces().unwrap();
+            assert_eq!(faces.len(), 1);
+            faces[0].copies().map(|f| (f.id, f.version.unwrap())).collect::<Vec<_>>()
+        };
+        let left = |versions: &[&str]| versions.iter().map(|v| (all[0].id.clone(), v.to_string())).collect::<Vec<_>>();
+
+        assert!(trash(&all[1]).is_empty());
+        assert_eq!(kept(), left(&["1.0", "3.0"]));
+        // The default one goes: a version kept takes its place, under the same entry.
+        assert!(trash(&all[0]).is_empty());
+        assert_eq!(kept(), left(&["3.0"]));
     }
 
     #[test]

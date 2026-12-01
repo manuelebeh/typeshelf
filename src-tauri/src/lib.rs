@@ -16,7 +16,7 @@ mod versions;
 use library::journal::Op;
 use library::{manage, OpenLibrary};
 use machine::MachineDb;
-use model::{Face, FaceDetails, ImportSummary, Library, Scope};
+use model::{every_copy, Face, FaceDetails, ImportSummary, Library, Scope};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -181,11 +181,14 @@ fn library_blocking(state: &AppState) -> CmdResult<Library> {
 /// Notes which files are there. Each is checked once, several at a time: on a network drive
 /// every check is a round trip.
 fn mark_available(faces: &mut [Face]) {
-    let paths: Vec<String> = faces.iter().map(|f| f.path.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+    let paths: Vec<String> = faces.iter().flat_map(Face::paths).cloned().collect::<BTreeSet<_>>().into_iter().collect();
     let found = fonts::parallel_map(&paths, |path| Path::new(path).exists());
     let found: HashMap<&String, bool> = paths.iter().zip(found).collect();
     for face in faces {
         face.available = found[&face.path];
+        for version in &mut face.versions {
+            version.available = found[&version.path];
+        }
     }
 }
 
@@ -206,7 +209,7 @@ fn import_blocking(state: &AppState, paths: Vec<String>, copy: bool) -> CmdResul
         if session.read_only() {
             return Err("This library is view-only".into());
         }
-        session.known_ps_names()?
+        session.known_versions()?
     };
     let mut summary = ImportSummary::default();
     let mut pending = Vec::new();
@@ -224,7 +227,14 @@ fn import_blocking(state: &AppState, paths: Vec<String>, copy: bool) -> CmdResul
                 continue;
             }
         };
-        let mut fresh: Vec<_> = scanned.iter().filter(|f| !known.contains(&f.ps_name)).cloned().collect();
+        let mut fresh: Vec<_> = scanned
+            .iter()
+            .filter(|f| {
+                let kept = known.get(&f.ps_name).into_iter().flatten().map(Option::as_deref);
+                versions::is_new(kept, f.version.as_deref())
+            })
+            .cloned()
+            .collect();
         summary.skipped += scanned.len() - fresh.len();
         if fresh.is_empty() {
             continue;
@@ -242,11 +252,12 @@ fn import_blocking(state: &AppState, paths: Vec<String>, copy: bool) -> CmdResul
         };
         for face in &mut fresh {
             face.path = final_path.to_string_lossy().into_owned();
-            known.insert(face.ps_name.clone());
+            known.entry(face.ps_name.clone()).or_default().push(face.version.clone());
         }
         pending.extend(fresh);
     }
-    summary.imported = library.lock().add_faces(&pending)?;
+    let added = library.lock().add_faces(&pending)?;
+    (summary.imported, summary.versions) = (added.fonts, added.versions);
     Ok(summary)
 }
 
@@ -286,7 +297,7 @@ fn remove_families(state: State<AppState>, families: Vec<String>) -> CmdResult<V
         return Err("This library is view-only".into());
     }
     let faces = session.faces_of_families(&families)?;
-    let paths: BTreeSet<String> = faces.iter().map(|f| f.path.clone()).collect();
+    let paths: BTreeSet<String> = faces.iter().flat_map(Face::paths).cloned().collect();
     let mut errors = Vec::new();
     {
         let machine = machine(&state);
@@ -342,21 +353,126 @@ async fn trash_copies(app: AppHandle, paths: Vec<String>) -> CmdResult<Vec<Strin
 
 #[tauri::command]
 fn set_activation(state: State<AppState>, paths: Vec<String>, scope: Scope) -> CmdResult<Vec<String>> {
-    let machine = machine(&state);
+    activate_files(&state, &activation::Activator::SYSTEM, paths, scope)
+}
+
+/// Turns files on or off. Only one version of a font is on at a time: the files of the other
+/// versions the open library keeps are turned off with it, unless they hold other fonts too.
+fn activate_files(state: &AppState, os: &activation::Activator, paths: Vec<String>, scope: Scope) -> CmdResult<Vec<String>> {
+    let faces = current(state).lock().faces()?;
+    let library = every_copy(&faces);
+    let paths: BTreeSet<String> = paths.into_iter().collect();
+    let names: BTreeSet<String> = match faces.iter().any(|f| !f.versions.is_empty() && f.paths().any(|p| paths.contains(p))) {
+        true => paths.iter().flat_map(|p| plugin_api::names_in(p, &library)).collect(),
+        false => BTreeSet::new(),
+    };
     let mut errors = Vec::new();
-    for path in paths.into_iter().collect::<BTreeSet<_>>() {
+    for path in &paths {
         // Fonts in the OS folders are always active: nothing to (un)register.
-        if fonts::is_system_path(Path::new(&path)) {
+        if fonts::is_system_path(Path::new(path)) {
             continue;
         }
-        let previous = machine.scope_of(&path)?;
-        match activation::activate(Path::new(&path), scope, previous) {
-            Ok(()) => machine.set_scope(&path, scope)?,
-            Err(e) => errors.push(e),
+        let others: BTreeSet<&String> = faces
+            .iter()
+            .filter(|f| !f.versions.is_empty() && f.paths().any(|p| p == path))
+            .flat_map(Face::paths)
+            .filter(|other| !paths.contains(*other) && !fonts::is_system_path(Path::new(other)))
+            .collect();
+        let mut turned_off = Vec::new();
+        let mut outcome = Ok(());
+        for other in others {
+            let previous = machine(state).scope_of(other)?;
+            if previous == Scope::None || !plugin_api::names_in(other, &library).is_subset(&names) {
+                continue;
+            }
+            outcome = plugin_api::activate_path(state, os, other, Scope::None);
+            if outcome.is_err() {
+                break;
+            }
+            turned_off.push((other, previous));
+        }
+        outcome = outcome.and_then(|()| plugin_api::activate_path(state, os, path, scope));
+        if let Err(e) = outcome {
+            errors.push(e);
+            for (other, previous) in turned_off {
+                let _ = plugin_api::activate_path(state, os, other, previous);
+            }
         }
     }
     activation::finish_batch();
     Ok(errors)
+}
+
+// ---------------------------------------------------------------- versions
+
+/// Makes one of the other versions of a font the default one. What was on follows.
+fn use_version_blocking(state: &AppState, os: &activation::Activator, id: &str, path: &str, face_index: u32) -> CmdResult<Vec<String>> {
+    let library = current(state);
+    let previous = {
+        let mut session = library.lock();
+        let face = session.face(id)?.ok_or("Font not found")?;
+        let copy = face.copies().skip(1).find(|c| c.path == path && c.face_index == face_index).ok_or("Version not found")?;
+        if !Path::new(&copy.path).exists() {
+            return Err("The file of this version is not on this computer".into());
+        }
+        let op = session.repoint_op(&face.id, &copy);
+        session.commit(vec![op])?;
+        machine(state).scope_of(&face.path)?
+    };
+    match previous {
+        Scope::None => Ok(Vec::new()),
+        scope => activate_files(state, os, vec![path.to_string()], scope),
+    }
+}
+
+/// Drops one of the other versions of a font. Its file goes to the Trash with `trash` when it
+/// is in the library and nothing else uses it.
+fn remove_version_blocking(
+    state: &AppState,
+    os: &activation::Activator,
+    id: &str,
+    path: &str,
+    face_index: u32,
+    trash: impl Fn(&Path) -> Result<(), String>,
+) -> CmdResult<Vec<String>> {
+    let library = current(state);
+    let mut session = library.lock();
+    let face = session.face(id)?.ok_or("Font not found")?;
+    if !face.versions.iter().any(|v| v.path == path && v.face_index == face_index) {
+        return Err("Version not found".into());
+    }
+    let op = session.remove_version_op(&face.id, path, face_index);
+    session.commit(vec![op])?;
+    let mut errors = Vec::new();
+    if session.path_in_use(path)? {
+        return Ok(errors);
+    }
+    let file = Path::new(path);
+    let previous = machine(state).scope_of(path)?;
+    if previous != Scope::None {
+        if let Err(e) = plugin_api::activate_path(state, os, path, Scope::None) {
+            errors.push(e);
+        }
+        activation::finish_batch();
+    }
+    if file.starts_with(library.fonts_dir()) && file.exists() {
+        if let Err(e) = trash(file) {
+            errors.push(format!("{}: {e}", file_name(file)));
+        }
+    }
+    Ok(errors)
+}
+
+#[tauri::command]
+fn use_version(state: State<AppState>, id: String, path: String, face_index: u32) -> CmdResult<Vec<String>> {
+    use_version_blocking(&state, &activation::Activator::SYSTEM, &id, &path, face_index)
+}
+
+#[tauri::command]
+fn remove_version(state: State<AppState>, id: String, path: String, face_index: u32) -> CmdResult<Vec<String>> {
+    remove_version_blocking(&state, &activation::Activator::SYSTEM, &id, &path, face_index, |file| {
+        trash::delete(file).map_err(|e| e.to_string())
+    })
 }
 
 /// Unregisters every font Typeshelf activated, whatever library it came from.
@@ -760,6 +876,8 @@ pub fn run() {
             import_paths,
             remove_families,
             set_activation,
+            use_version,
+            remove_version,
             deactivate_all,
             document_reports,
             take_pending_open,
@@ -904,6 +1022,58 @@ mod tests {
         assert!(validate_tag("x", "fuchsia", &None).is_err());
         assert_eq!(journal(), before);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn one_version_is_on_at_a_time_and_versions_are_swapped_and_dropped() {
+        let root = temp_root("versions");
+        let state = AppState::for_tests(&root);
+        let library = current(&state);
+        let off = |_: &Path, _: Scope| Ok(());
+        let os = activation::Activator { on: &|_, _| Ok(()), off: &off };
+        let [v1, v2] = ["1.0", "2.0"].map(|version| {
+            let path = library.fonts_dir().join(format!("{version}.ttf"));
+            fs::write(&path, b"font").unwrap();
+            let path = path.to_string_lossy().into_owned();
+            let face: Face = serde_json::from_value(serde_json::json!({
+                "id": version, "path": path, "faceIndex": 0, "psName": "TypeshelfSwap-Regular", "family": "Typeshelf Swap",
+                "style": "Regular", "fullName": "Typeshelf Swap", "weight": 400, "width": 5, "italic": false, "mono": false,
+                "classification": "sans", "version": version, "designer": null, "manufacturer": null, "license": null,
+                "copyright": null, "glyphCount": 1, "variable": false, "features": [], "starred": false, "addedAt": 0,
+                "available": true, "importedOn": null
+            }))
+            .unwrap();
+            library.lock().add_faces(&[face]).unwrap();
+            path
+        });
+        let scopes = || [&v1, &v2].map(|p| machine(&state).scope_of(p).unwrap());
+        let activate = |path: &str, scope| activate_files(&state, &os, vec![path.to_string()], scope).unwrap();
+
+        // As a plugin would for a document: the other version is on. Turning the font on replaces it.
+        plugin_api::activate_path(&state, &os, &v2, Scope::Temporary).unwrap();
+        assert!(activate(&v1, Scope::Persistent).is_empty());
+        assert_eq!(scopes(), [Scope::Persistent, Scope::None]);
+        // Turning the font off turns off whichever version is on.
+        plugin_api::activate_path(&state, &os, &v2, Scope::Temporary).unwrap();
+        activate(&v1, Scope::None);
+        assert_eq!(scopes(), [Scope::None, Scope::None]);
+
+        // A file the system refuses leaves the other version as it was.
+        activate(&v1, Scope::Persistent);
+        let refusing = activation::Activator { on: &|p, _| if p.ends_with("2.0.ttf") { Err("refused".into()) } else { Ok(()) }, off: &off };
+        assert_eq!(activate_files(&state, &refusing, vec![v2.clone()], Scope::Temporary).unwrap(), ["refused"]);
+        assert_eq!(scopes(), [Scope::Persistent, Scope::None]);
+
+        use_version_blocking(&state, &os, "1.0", &v2, 0).unwrap();
+        assert_eq!(library.lock().face("1.0").unwrap().unwrap().version.as_deref(), Some("2.0"));
+        assert_eq!(scopes(), [Scope::None, Scope::Persistent]);
+
+        let trash = |file: &Path| fs::remove_file(file).map_err(|e| e.to_string());
+        assert!(remove_version_blocking(&state, &os, "1.0", &v2, 0, trash).is_err(), "the default one stays");
+        assert!(remove_version_blocking(&state, &os, "1.0", &v1, 0, trash).unwrap().is_empty());
+        assert!(!Path::new(&v1).exists() && Path::new(&v2).exists());
+        assert!(library.lock().face("1.0").unwrap().unwrap().versions.is_empty());
+        let _ = fs::remove_dir_all(root);
     }
 
     /// Files are read in parallel: what is kept still follows their order.

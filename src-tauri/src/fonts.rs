@@ -77,6 +77,7 @@ pub fn scan(path: &Path, added_at: i64) -> Result<Vec<Face>, String> {
             added_at,
             available: true,
             imported_on: None,
+            versions: Vec::new(),
         });
     }
     Ok(faces)

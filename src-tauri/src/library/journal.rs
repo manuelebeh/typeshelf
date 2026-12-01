@@ -102,6 +102,9 @@ pub enum Op {
     FaceRemove { ids: Vec<String> },
     #[serde(rename = "face.repoint")]
     FaceRepoint { id: String, file: FileRef, face_index: u32, version: Option<String>, glyph_count: u16, width: u16, features: Vec<String> },
+    /// Drops one of the other versions of a font, found by its file.
+    #[serde(rename = "face.version.remove")]
+    FaceVersionRemove { id: String, file: FileRef, face_index: u32 },
     #[serde(rename = "face.star")]
     FaceStar { ids: Vec<String>, starred: bool },
     #[serde(rename = "collection.create")]

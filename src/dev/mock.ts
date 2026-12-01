@@ -34,7 +34,11 @@ const face = (path: string, family: string, style: string, extra: Partial<Face> 
 });
 
 const faces: Face[] = [
-  face(`${SUP}/Georgia.ttf`, "Georgia", "Regular", { designer: "Matthew Carter", features: ["kern", "liga", "lnum", "onum", "pnum", "tnum"] }),
+  face(`${SUP}/Georgia.ttf`, "Georgia", "Regular", {
+    designer: "Matthew Carter",
+    features: ["kern", "liga", "lnum", "onum", "pnum", "tnum"],
+    versions: [{ path: "/Users/demo/Typeshelf/Fonts/Georgia/Georgia 2.ttf", faceIndex: 0, version: "Version 5.0", available: true, importedOn: null }],
+  }),
   face(`${SUP}/Georgia Italic.ttf`, "Georgia", "Italic", { italic: true }),
   face(`${SUP}/Georgia Bold.ttf`, "Georgia", "Bold", { weight: 700, features: ["kern", "liga", "onum"] }),
   face(`${SUP}/Courier New.ttf`, "Courier New", "Regular", { mono: true, classification: "mono" }),
@@ -195,6 +199,7 @@ const copy = (path: string, location: DuplicateCopy["location"], extra: Partial<
   active: location === "user" || location === "system",
   scope: "none",
   trashable: location !== "system",
+  kept: false,
   facesInFile: 1,
   otherFacesRedundant: true,
   ...extra,
@@ -216,8 +221,9 @@ let duplicates: DuplicateGroup[] = [
     style: "Regular",
     conflict: false,
     copies: [
-      copy("/Users/demo/Typeshelf/Fonts/Lora/Lora-Regular.ttf", "library"),
-      copy("/Users/demo/Typeshelf/Fonts/Lora/Lora-Regular 2.ttf", "library"),
+      copy("/Users/demo/Typeshelf/Fonts/Lora/Lora-Regular.ttf", "library", { kept: true }),
+      copy("/Users/demo/Typeshelf/Fonts/Lora/Lora-Regular 2.ttf", "library", { kept: true, version: "Version 2.0" }),
+      copy("/Users/demo/Library/Fonts/Lora-Regular.ttf", "user"),
     ],
   },
   {
@@ -292,7 +298,7 @@ const commands: Record<string, (a: any) => unknown> = {
       });
     });
     faces.push(...added);
-    return { summary: { imported: added.length, skipped: 0, failures: [] }, paths: added.map((f) => f.path) };
+    return { summary: { imported: added.length, versions: 0, skipped: 0, failures: [] }, paths: added.map((f) => f.path) };
   },
   load_library: (): Library => {
     const current = libraries.find((l) => l.current)!;
@@ -339,10 +345,23 @@ const commands: Record<string, (a: any) => unknown> = {
     const known = new Set(faces.map((f) => f.psName));
     const added = systemFaces.filter((f) => paths.includes(f.path) && !known.has(f.psName));
     faces.push(...added.map((f) => ({ ...f, id: `demo-${++n}`, addedAt: Date.now() / 1000 })));
-    return { imported: added.length, skipped: paths.length - added.length, failures: [] };
+    return { imported: added.length, versions: 0, skipped: paths.length - added.length, failures: [] };
   },
   remove_families: ({ families }: { families: string[] }) => {
     for (let i = faces.length - 1; i >= 0; i--) if (families.includes(faces[i].family)) faces.splice(i, 1);
+    return [];
+  },
+  use_version: ({ id, path }: { id: string; path: string }) => {
+    const face = faces.find((f) => f.id === id)!;
+    const version = face.versions!.find((v) => v.path === path)!;
+    const old = { path: face.path, faceIndex: face.faceIndex, version: face.version, available: face.available, importedOn: face.importedOn };
+    face.versions = [...face.versions!.filter((v) => v !== version), old];
+    Object.assign(face, version);
+    return [];
+  },
+  remove_version: ({ id, path }: { id: string; path: string }) => {
+    const face = faces.find((f) => f.id === id)!;
+    face.versions = face.versions!.filter((v) => v.path !== path);
     return [];
   },
   set_activation: ({ paths, scope }: { paths: string[]; scope: Scope }) => {
