@@ -129,6 +129,9 @@ pub enum Op {
     SetUpdate { id: String, name: String, query: String },
     #[serde(rename = "set.delete")]
     SetDelete { id: String },
+    /// Kept by family name, so it outlives the files: an empty note removes it.
+    #[serde(rename = "family.note")]
+    FamilyNote { family: String, note: String },
 }
 
 /// Hybrid logical clock: milliseconds, then a counter for events of the same millisecond.
@@ -303,6 +306,16 @@ mod tests {
         append(&path, &[event(3, Op::CollectionDelete { id: "c1".into() })]).unwrap();
         append(&path, &[]).unwrap();
         assert_eq!(read(&path).unwrap().events.len(), 3);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn family_notes_are_read_back() {
+        let path = temp();
+        let events = vec![event(1, Op::FamilyNote { family: "Inter".into(), note: "Titles\nonly".into() })];
+        append(&path, &events).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("\"family.note\""));
+        assert_eq!(read(&path).unwrap().events, events);
         let _ = fs::remove_file(path);
     }
 
