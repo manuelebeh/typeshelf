@@ -33,6 +33,7 @@ Typeshelf follows the light or dark appearance you pick in Settings.
 - **Details**: specimen (several sizes, on a light or colored background), styles and size cascade, glyphs by category with search (character or U+XXXX), supported languages (26, checked against the cmap table), OpenType features you can toggle, sliders for variable axes, and file information.
 - **Collections and favorites**: drag a family onto a collection, or right-click. A first launch offers collections and tags you can delete: Projects, Brand identity, Web & screens, To try, plus the smart tags Variable, Monospace and Script & calligraphy.
 - **Color tags**: manual ones (drag a family onto the tag, right-click, or "＋ Tag" in the details) and smart ones that fill themselves from rules (family, style, designer, foundry, classification, weight, width, OpenType feature, glyph count, italic, monospace, variable, favorite, active, date added), combined with "all" or "at least one". All the fonts of a tag can be activated at once.
+- **Notes**: write a note under the name of a family in the details; the search looks into it too. It is kept in the library by family name, so it survives a new version or removing and importing the font again. A library with notes opens read-only in an earlier version of Typeshelf.
 - **Languages**: English and French. Typeshelf follows the system language, or the one chosen in Settings › General.
 
 ## Install
