@@ -10,8 +10,12 @@ Typeshelf:
 - **Apply a font**: right-click a family or a style in Typeshelf, *Apply in Photoshop*. The font is
   activated until Typeshelf quits if need be, then set on the selected text, as one undo step.
 - **Preview in your design**: the toolbar button in Typeshelf, or *Preview in Typeshelf* in the
-  panel (in Sketch, in **Plugins ▸ Typeshelf**), shows the selected text in every family with its color and letter spacing (not its size, nor
-  the rest of the artboard). The document only changes with *Apply* or a double-click.
+  panel (in Sketch, in **Plugins ▸ Typeshelf**), shows the selected text in every family with its lines,
+  color, spacing, leading, alignment, case, OpenType settings, glyph scaling, outline and shadow.
+  The cards frame it on its whole **artboard** (or composition), on the **area** around it, or show
+  the **text only**; in the first two the size follows the artboard. Warps, other effects, text on a
+  path and mixed styles are not reproduced, and the bar says so. The document only changes with
+  *Apply* or a double-click.
 
 Photoshop applies to whole text layers (the ones selected in the Layers panel), even while editing a
 few characters. Illustrator applies to the highlighted range, or to the whole of each selected text
@@ -144,7 +148,7 @@ A plugin cannot be called, so the plugins that can apply a font poll every secon
 ```http
 POST /v1/bridge/poll       { "document?": "poster.psd", "can": ["apply", "selection"] }
 POST /v1/bridge/result     { "id", "kind", "ok", "error?", "count?", "selection?" }
-POST /v1/bridge/selection  { "selection": { "text", "font?", "size?", "color?", "tracking?", "count" } }
+POST /v1/bridge/selection  { "selection": { "text", "font?", "size?", "color?", "tracking?", "count", … } }
 ```
 
 The first answers `{ "commands": [{ "id", "kind": "apply" | "selection", "font?" }] }`; `font` is a
@@ -152,6 +156,27 @@ PostScript name. The second reports on one command, with `error` set to `no_docu
 `no_selection`, `font_unavailable`, `font_refused` or a message. The third is the panel's button. A plugin silent for
 5 seconds counts as closed, and a command it did not pick up within 10 seconds is dropped. All three
 require `X-Typeshelf-Client`.
+
+Besides the fields above, a `selection` may carry the following. Everything is optional, and an
+invalid value is ignored. Lengths are in the unit of `size` (pixels or points, as long as all agree);
+colours are `#rrggbb`.
+
+| Field | Value |
+| ----- | ----- |
+| `leading` | between baselines; absent when automatic |
+| `align` | `left`, `center`, `right`, `justify` |
+| `case` | `upper`, `smallCaps`, `allSmallCaps` |
+| `features` | OpenType tags: `["onum", "liga 0"]` |
+| `scaleX`, `scaleY` | glyph scaling, `1` unscaled |
+| `stroke` | `{ color, width }`, `width` being what shows beyond the letters |
+| `shadow` | `{ color, x, y, blur }`, `y` downwards |
+| `approximate` | what cannot be reproduced: `warp`, `effects`, `path`, `mixed` |
+| `frame` | `{ x, y, width, height, rotation, wrap }`: box of the text before rotation (degrees, clockwise), from the top left of its artboard; `wrap` when the text wraps in `width` |
+| `artboard` | `{ width, height }`; `frame` and `artboard` go together |
+| `backdrop` | `{ image }`: PNG or JPEG in base64 of the artboard without the selected text, 1600 px at most on its long side |
+
+`/v1/bridge/result` and `/v1/bridge/selection` take bodies up to 16 MB, the other routes 64 KB. The
+picture stays in memory, only the last one, and is never written to disk by Typeshelf.
 
 Figma's panel uses the same three font calls under `/v1/figma/…` (`status`, `fonts/status`,
 `fonts/activate`): its iframe has no origin (`Origin: null`), so these routes answer the CORS preflight
@@ -165,6 +190,17 @@ browser only sends after a CORS preflight that Typeshelf always refuses.
 
 ## Known limits
 
+- Design preview: the style and the place of the text, and the picture of the artboard, were written
+  from each application's scripting reference and **not yet tried in the applications**. Only the
+  first selected text is placed and styled. The web view does not set text exactly as the application
+  does: lines are centred on the box of the original, and a wider font runs past it.
+  - Photoshop hides the text in a history state it then discards. No picture while Photoshop is busy
+    (typing in a text layer, a dialog open).
+  - Illustrator makes the text transparent for the time of the export, which may add undo steps.
+  - After Effects hides the layers until the frame is written (`saveFrameToPng`), which needs
+    *Allow Scripts to Write Files and Access Network*. Parented and 3D layers are not framed.
+  - Sketch hides the layers while exporting, which marks the document as edited. Rotations of the
+    groups holding the text are ignored. A text lying directly on the page is not framed.
 - Illustrator (tried in Illustrator 2026): its scripting API throws an error (`GFKU`) when reading
   the font of a text whose font is missing, and adds a fake record carrying its name to
   `app.textFonts`. The panel therefore reads the font list from the file's XMP metadata
