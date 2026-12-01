@@ -11,6 +11,7 @@ mod machine;
 mod model;
 mod plugin_api;
 mod plugin_install;
+mod traits;
 mod updates;
 mod versions;
 
@@ -69,7 +70,7 @@ fn system_scan(state: &AppState) -> Arc<SystemScan> {
 fn scan_system_fonts(state: &AppState) -> Vec<Face> {
     let started = Instant::now();
     // The cache only saves time: without it, every file is read.
-    let cache = machine(state).system_cache(env!("CARGO_PKG_VERSION")).unwrap_or_else(|e| {
+    let cache = machine(state).system_cache(&format!("{}+traits{}", env!("CARGO_PKG_VERSION"), traits::VERSION)).unwrap_or_else(|e| {
         eprintln!("system font cache: {e}");
         Default::default()
     });
@@ -177,7 +178,51 @@ fn library_blocking(state: &AppState) -> CmdResult<Library> {
         }
     };
     mark_available(&mut content.faces);
+    attach_traits(state, &mut content.faces);
     Ok(content)
+}
+
+/// Gives each available face what its file measures to. Files that did not change since the last
+/// time come from the cache; the others are read, several at a time.
+fn attach_traits(state: &AppState, faces: &mut [Face]) {
+    let cache = machine(state).trait_cache(traits::VERSION).unwrap_or_else(|e| {
+        eprintln!("font measures cache: {e}");
+        Default::default()
+    });
+    // One job per file, so a collection is read once.
+    let mut files: std::collections::BTreeMap<&str, Vec<(u32, &str)>> = std::collections::BTreeMap::new();
+    for face in faces.iter().filter(|f| f.available) {
+        files.entry(face.path.as_str()).or_default().push((face.face_index, face.family.as_str()));
+    }
+    let jobs: Vec<_> = files.into_iter().collect();
+    let results = fonts::parallel_map(&jobs, |(path, wanted)| {
+        let (modified, size) = fonts::file_state(Path::new(path));
+        let mut mapped = None;
+        let mut found = Vec::new();
+        for &(index, family) in wanted {
+            let key = ((*path).to_string(), index);
+            let entry = match cache.get(&key).filter(|c| c.modified == modified && c.size == size) {
+                Some(known) => known.clone(),
+                None => {
+                    let data = mapped.get_or_insert_with(|| fonts::map(Path::new(path)).ok());
+                    let Some(traits) = data.as_ref().and_then(|d| traits::measure_file(d, index, family, Path::new(path))) else {
+                        continue;
+                    };
+                    machine::CachedTraits { modified, size, traits }
+                }
+            };
+            found.push((key, entry));
+        }
+        found
+    });
+    let mut known: machine::TraitCache = results.into_iter().flatten().collect();
+    let fresh: machine::TraitCache = known.iter().filter(|(k, v)| cache.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();
+    if let Err(e) = machine(state).update_trait_cache(traits::VERSION, &fresh) {
+        eprintln!("font measures cache: {e}");
+    }
+    for face in faces {
+        face.traits = known.remove(&(face.path.clone(), face.face_index)).map(|c| c.traits).or(face.traits.take());
+    }
 }
 
 /// Notes which files are there. Each is checked once, several at a time: on a network drive
@@ -989,6 +1034,36 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    /// The measures of a library font are attached, cached, and read from the cache the next time.
+    #[test]
+    fn attaches_and_caches_the_traits_of_library_fonts() {
+        let Some(font) = [
+            "/System/Library/Fonts/Supplemental/Georgia.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "C:\\Windows\\Fonts\\georgia.ttf",
+        ]
+        .into_iter()
+        .map(Path::new)
+        .find(|p| p.exists()) else {
+            return;
+        };
+        let state = AppState::for_tests(&std::env::temp_dir().join(format!("typeshelf-traits-{}", uuid::Uuid::new_v4())));
+        let mut faces = fonts::scan(font, 0).unwrap();
+        for face in &mut faces {
+            face.traits = None;
+        }
+        attach_traits(&state, &mut faces);
+        assert!(faces[0].traits.as_ref().is_some_and(|t| t.scripts.contains(&"latin".to_string())));
+        let cache = machine(&state).trait_cache(traits::VERSION).unwrap();
+        assert_eq!(cache.len(), faces.len());
+
+        // A second pass answers from the cache with the same measures.
+        let measured = faces[0].traits.clone();
+        faces[0].traits = None;
+        attach_traits(&state, &mut faces);
+        assert_eq!(faces[0].traits, measured);
+    }
+
     use super::*;
 
     fn temp_root(kind: &str) -> PathBuf {

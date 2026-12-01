@@ -18,6 +18,28 @@ export interface UpdateProgress {
 
 export type Scope = "none" | "temporary" | "persistent";
 
+/** What a font file measures to (see src-tauri/src/traits.rs). Absent until the file was measured. */
+export interface Traits {
+  /** sans, serif, slab, mono, script, display, symbol or other. */
+  category: string;
+  /** The finer class inside `category`. */
+  subclass: string | null;
+  /** x-height over cap height. */
+  xHeight: number | null;
+  /** Thickest over thinnest stroke of the "o". */
+  contrast: number | null;
+  /** lining, oldstyle, tabular. */
+  figures: string[];
+  /** upright, italic or backslant. */
+  slant: string;
+  /** truetype, cff, cff2 or other. */
+  technology: string;
+  color: boolean;
+  /** ttf, otf, ttc or otc. */
+  format: string;
+  scripts: string[];
+}
+
 export interface Face {
   id: string;
   path: string;
@@ -32,6 +54,7 @@ export interface Face {
   italic: boolean;
   mono: boolean;
   classification: string;
+  traits?: Traits | null;
   version: string | null;
   designer: string | null;
   manufacturer: string | null;

@@ -492,6 +492,7 @@ pub(crate) mod tests {
             added_at: 1,
             available: true,
             imported_on: None,
+            traits: None,
             versions: Vec::new(),
         };
         Op::FaceAdd(Box::new(face_data(&face, FileRef::Inside { rel: format!("Fonts/{id}.ttf") })))

@@ -3,11 +3,46 @@
  * is opened in a regular browser. It never ships: main.ts loads it only in dev mode
  * outside Tauri. Previews use fonts bundled with macOS.
  */
-import type { BridgeResult, Collection, DuplicateCopy, DuplicateGroup, Insights, Face, FaceDetails, GoogleFamily, Library, LibraryInfo, PluginInstallState, Scope, SmartSet, Tag, DesignSelection } from "../api";
+import type { Traits, BridgeResult, Collection, DuplicateCopy, DuplicateGroup, Insights, Face, FaceDetails, GoogleFamily, Library, LibraryInfo, PluginInstallState, Scope, SmartSet, Tag, DesignSelection } from "../api";
 
 const SUP = "/System/Library/Fonts/Supplemental";
 let n = 0;
-const face = (path: string, family: string, style: string, extra: Partial<Face> = {}): Face => ({
+
+/** What the files would measure to, guessed from the class and the family, for the filters. */
+const PROFILES: Record<string, Partial<Traits>> = {
+  Georgia: { subclass: "transitional", xHeight: 0.7, contrast: 2.6, figures: ["oldstyle", "tabular"] },
+  Didot: { subclass: "didone", xHeight: 0.62, contrast: 6.2, figures: ["lining"] },
+  Verdana: { subclass: "humanist", xHeight: 0.76, contrast: 1.1, scripts: ["latin", "greek", "cyrillic"] },
+  Arial: { subclass: "neo-grotesque", xHeight: 0.71, contrast: 1.2, scripts: ["latin", "greek", "cyrillic", "arabic", "hebrew"] },
+  Skia: { subclass: "humanist", xHeight: 0.68, contrast: 1.4, slant: "upright" },
+  Zapfino: { subclass: "calligraphic", xHeight: 0.4, contrast: 3.2 },
+};
+const BY_CLASS: Record<string, Partial<Traits>> = {
+  serif: { subclass: "transitional", xHeight: 0.68, contrast: 3.5 },
+  sans: { subclass: "geometric", xHeight: 0.73, contrast: 1.2 },
+  script: { subclass: "formal", xHeight: 0.5, contrast: 2 },
+  mono: { subclass: null, xHeight: 0.7, contrast: 1.1 },
+};
+const withTraits = (f: Face): Face => ({
+  ...f,
+  traits: {
+    category: f.classification,
+    subclass: null,
+    xHeight: 0.7,
+    contrast: 2,
+    figures: ["lining"],
+    slant: f.italic ? "italic" : "upright",
+    technology: f.path.endsWith(".otf") ? "cff" : "truetype",
+    color: false,
+    format: f.path.split(".").pop()?.toLowerCase() ?? "ttf",
+    scripts: ["latin"],
+    ...BY_CLASS[f.classification],
+    ...PROFILES[f.family],
+    ...(f.traits ?? {}),
+  },
+});
+
+const face = (path: string, family: string, style: string, extra: Partial<Face> = {}): Face => withTraits({
   id: `demo-${++n}`,
   path,
   faceIndex: 0,
@@ -43,6 +78,7 @@ const faces: Face[] = [
   face(`${SUP}/Georgia Bold.ttf`, "Georgia", "Bold", { weight: 700, features: ["kern", "liga", "onum"] }),
   face(`${SUP}/Courier New.ttf`, "Courier New", "Regular", { mono: true, classification: "mono" }),
   face(`${SUP}/Skia.ttf`, "Skia", "Regular", { variable: true, classification: "sans", starred: true, features: ["kern", "liga", "smcp", "ss01", "tnum"] }),
+  face(`${SUP}/Didot.ttc`, "Didot", "Regular", { classification: "serif" }),
   face(`${SUP}/Trebuchet MS.ttf`, "Trebuchet MS", "Regular", { classification: "sans" }),
   face("/Volumes/Studio/Brand Grotesk.otf", "Brand Grotesk", "Regular", { classification: "sans", available: false, importedOn: "Studio iMac" }),
   face(`${SUP}/Zapfino.ttf`, "Zapfino", "Regular", { classification: "script", addedAt: 0, width: 7, features: ["calt", "kern", "liga", "salt", "swsh"] }),

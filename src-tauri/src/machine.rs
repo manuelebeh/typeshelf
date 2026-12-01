@@ -3,6 +3,7 @@
 
 use crate::fonts::{CachedFile, ScanCache};
 use crate::model::Scope;
+use crate::traits::Traits;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -26,6 +27,18 @@ pub struct KnownLibrary {
     pub device_id: String,
 }
 
+/// The measures of one face, and the state of the file they were taken from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CachedTraits {
+    /// Modification time in nanoseconds.
+    pub modified: i64,
+    pub size: u64,
+    pub traits: Traits,
+}
+
+/// (file path, face index) → what was measured there.
+pub type TraitCache = HashMap<(String, u32), CachedTraits>;
+
 pub struct MachineDb {
     conn: Connection,
 }
@@ -42,6 +55,15 @@ impl MachineDb {
                  path TEXT NOT NULL,
                  device_id TEXT NOT NULL,
                  last_opened INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS trait_cache (
+                 path TEXT NOT NULL,
+                 face_index INTEGER NOT NULL,
+                 modified INTEGER NOT NULL,
+                 size INTEGER NOT NULL,
+                 version INTEGER NOT NULL,
+                 traits TEXT NOT NULL,
+                 PRIMARY KEY (path, face_index)
              );
              CREATE TABLE IF NOT EXISTS system_cache (
                  path TEXT PRIMARY KEY,
@@ -153,6 +175,44 @@ impl MachineDb {
         tx.commit().map_err(err)
     }
 
+    // ---- Measures of the library fonts ----
+
+    /// What was measured on library files. Measures of another version of the formulas are dropped.
+    pub fn trait_cache(&self, version: u32) -> R<TraitCache> {
+        self.conn.execute("DELETE FROM trait_cache WHERE version <> ?1", [version]).map_err(err)?;
+        let mut stmt = self.conn.prepare("SELECT path, face_index, modified, size, traits FROM trait_cache").map_err(err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?))
+            })
+            .map_err(err)?;
+        let mut cache = TraitCache::new();
+        for row in rows {
+            let (path, index, modified, size, traits) = row.map_err(err)?;
+            // A row that cannot be read is simply measured again.
+            if let Ok(traits) = serde_json::from_str(&traits) {
+                cache.insert((path, index), CachedTraits { modified, size: size as u64, traits });
+            }
+        }
+        Ok(cache)
+    }
+
+    pub fn update_trait_cache(&self, version: u32, measured: &TraitCache) -> R<()> {
+        if measured.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction().map_err(err)?;
+        for ((path, index), entry) in measured {
+            let traits = serde_json::to_string(&entry.traits).map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT OR REPLACE INTO trait_cache (path, face_index, modified, size, version, traits) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![path, index, entry.modified, entry.size as i64, version, traits],
+            )
+            .map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
+
     // ---- Known libraries ----
 
     /// Most recently opened first.
@@ -211,6 +271,25 @@ mod tests {
         assert_eq!(cache.keys().collect::<Vec<_>>(), ["/a.ttf"]);
         assert_eq!((cache["/a.ttf"].modified, cache["/a.ttf"].size), (5, 10));
         assert!(db.system_cache("2").unwrap().is_empty());
+    }
+
+    #[test]
+    fn keeps_the_measures_of_one_version() {
+        let db = temp();
+        assert!(db.trait_cache(1).unwrap().is_empty());
+        let entry = CachedTraits {
+            modified: 7,
+            size: 20,
+            traits: Traits { category: "serif".into(), subclass: Some("didone".into()), ..Traits::default() },
+        };
+        db.update_trait_cache(1, &TraitCache::from([(("/a.ttf".to_string(), 0), entry.clone())])).unwrap();
+        // Written again: the latest wins.
+        let newer = CachedTraits { modified: 8, ..entry.clone() };
+        db.update_trait_cache(1, &TraitCache::from([(("/a.ttf".to_string(), 0), newer.clone())])).unwrap();
+        assert_eq!(db.trait_cache(1).unwrap().get(&("/a.ttf".to_string(), 0)), Some(&newer));
+        // Another version of the formulas starts from nothing.
+        assert!(db.trait_cache(2).unwrap().is_empty());
+        assert!(db.trait_cache(1).unwrap().is_empty());
     }
 
     #[test]

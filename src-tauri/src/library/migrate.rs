@@ -197,6 +197,7 @@ fn faces(old: &Connection) -> R<Vec<Face>> {
             added_at: r.get("added_at")?,
             available: true,
             imported_on: None,
+            traits: None,
             versions: Vec::new(),
         })
     })?;

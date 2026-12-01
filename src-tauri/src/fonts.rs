@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use ttf_parser::{name_id, PlatformId, Tag};
+use ttf_parser::{name_id, PlatformId};
 
 pub const EXTENSIONS: &[&str] = &["ttf", "otf", "ttc", "otc"];
 const MAX_CHARACTERS: usize = 8000;
@@ -52,12 +52,15 @@ pub fn scan(path: &Path, added_at: i64) -> Result<Vec<Face>, String> {
         let full_name = name(&face, &[name_id::FULL_NAME]).unwrap_or_else(|| format!("{family} {style}"));
         let ps_name = name(&face, &[name_id::POST_SCRIPT_NAME]).unwrap_or_else(|| format!("{family}-{style}").replace(' ', ""));
 
+        let features = feature_tags(&face);
+        let traits = crate::traits::measure(&face, &family, path, &features);
         faces.push(Face {
             id: uuid::Uuid::new_v4().to_string(),
             path: path.to_string_lossy().into_owned(),
             face_index: index,
             ps_name,
-            classification: classify(&face, &family).into(),
+            classification: traits.category.clone(),
+            traits: Some(traits),
             family,
             style,
             full_name,
@@ -72,7 +75,7 @@ pub fn scan(path: &Path, added_at: i64) -> Result<Vec<Face>, String> {
             copyright: name(&face, &[name_id::COPYRIGHT_NOTICE]),
             glyph_count: face.number_of_glyphs(),
             variable: face.is_variable(),
-            features: feature_tags(&face),
+            features,
             starred: false,
             added_at,
             available: true,
@@ -114,57 +117,8 @@ fn name(face: &ttf_parser::Face, ids: &[u16]) -> Option<String> {
     None
 }
 
-/// Classifies a face from OS/2 sFamilyClass / PANOSE, falling back on its name.
-fn classify(face: &ttf_parser::Face, family: &str) -> &'static str {
-    if face.is_monospaced() {
-        return "mono";
-    }
-    if let Some(os2) = face.raw_face().table(Tag::from_bytes(b"OS/2")) {
-        if os2.len() > 35 {
-            let class = os2[30];
-            match class {
-                1 | 2 | 3 | 7 => return "serif",
-                4 | 5 => return "slab",
-                8 => return "sans",
-                9 => return "display",
-                10 => return "script",
-                12 => return "symbol",
-                _ => {}
-            }
-            match os2[32] {
-                3 => return "script",
-                4 => return "display",
-                5 => return "symbol",
-                _ => {}
-            }
-            if os2[35] == 9 {
-                return "mono";
-            }
-        }
-    }
-    let n = family.to_lowercase();
-    let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
-    if has(&["mono", "code", "console"]) {
-        "mono"
-    } else if has(&["icon", "symbol", "dingbat", "emoji"]) {
-        "symbol"
-    } else if has(&["script", "hand", "brush"]) {
-        "script"
-    } else if has(&["slab"]) {
-        "slab"
-    } else if has(&["sans", "grotesk", "grotesque", "gothic"]) {
-        "sans"
-    } else if has(&["serif"]) {
-        "serif"
-    } else if has(&["display", "poster"]) {
-        "display"
-    } else {
-        "other"
-    }
-}
-
 /// The OpenType features a face offers, from both layout tables.
-fn feature_tags(face: &ttf_parser::Face) -> Vec<String> {
+pub(crate) fn feature_tags(face: &ttf_parser::Face) -> Vec<String> {
     let mut features = BTreeSet::new();
     for table in [face.tables().gsub, face.tables().gpos].into_iter().flatten() {
         for feature in table.features {
@@ -182,7 +136,7 @@ pub fn metrics(data: &[u8], index: u32) -> Option<(u16, Vec<String>)> {
 
 /// The vertical measures a comparison draws its guides from. A font without the heights in its
 /// OS/2 table still has them in the outlines of "H" and "x".
-fn vertical_metrics(face: &ttf_parser::Face) -> FaceMetrics {
+pub(crate) fn vertical_metrics(face: &ttf_parser::Face) -> FaceMetrics {
     let top = |c: char| face.glyph_index(c).and_then(|g| face.glyph_bounding_box(g)).map(|r| r.y_max);
     FaceMetrics {
         units_per_em: face.units_per_em(),
@@ -427,7 +381,7 @@ fn scan_files(files: &[PathBuf], mut cache: ScanCache) -> SystemFonts {
     result
 }
 
-fn file_state(file: &Path) -> (i64, u64) {
+pub(crate) fn file_state(file: &Path) -> (i64, u64) {
     let Ok(meta) = fs::metadata(file) else { return (0, 0) };
     let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
     (modified.map_or(0, |d| d.as_nanos() as i64), meta.len())
