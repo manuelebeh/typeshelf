@@ -81,9 +81,15 @@ jobs:
           if [ -z "$id" ]; then
             prerelease=false
             case "$TAG" in *-*) prerelease=true ;; esac
-            gh release create "$TAG" --draft --verify-tag --prerelease="$prerelease" --title "Typeshelf $TAG" \
-              --notes "See the [README](https://github.com/$GH_REPO#install) for the first launch on each system."
-            id="$(gh api "repos/$GH_REPO/releases" --paginate --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -1)"
+            # The API answers with the id. Looking the new draft up by its tag finds nothing, a draft has no tag yet.
+            id="$(gh api --method POST "repos/$GH_REPO/releases" \
+              -f tag_name="$TAG" -f name="Typeshelf $TAG" -F draft=true -F prerelease="$prerelease" \
+              -f body="See the [README](https://github.com/$GH_REPO#install) for the first launch on each system." \
+              --jq .id)"
+          fi
+          if [ -z "$id" ]; then
+            echo "::error::Could not create or find the draft release."
+            exit 1
           fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
