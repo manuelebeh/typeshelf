@@ -3,7 +3,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { COMPARE_COLORS, COMPARE_MAX, compareSvgs, metricsTable, type Compared, type CompareMode } from "./compare";
-import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type FaceDetails, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type DocumentReport, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
+import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type FaceDetails, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Collection, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type DocumentReport, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
 import {
   categoryLabel,
   classOf,
@@ -327,13 +327,55 @@ const tagMembers = new Map<string, Set<string>>();
 /** Sidebar key → number of families, counted when first shown. */
 const counts = new Map<string, number>();
 
+/** Collections and tags both nest: the same helpers serve the two ("col" or "tag"). */
+type Kind = "col" | "tag";
+const nodesOf = (kind: Kind): (Collection | Tag)[] => (kind === "col" ? state.lib?.collections : state.lib?.tags) ?? [];
+
+/** What is directly inside `parent` (null: at the top, where what has lost its parent also lands). */
+function childrenOf(parent: string | null, kind: Kind = "col"): (Collection | Tag)[] {
+  const all = nodesOf(kind);
+  const known = new Set(all.map((c) => c.id));
+  return all.filter((c) => (parent === null ? !c.parent || !known.has(c.parent) : c.parent === parent));
+}
+
+/** An item and everything inside it. */
+function within(id: string, kind: Kind = "col"): Set<string> {
+  const found = new Set<string>();
+  const walk = (at: string) => {
+    if (found.has(at)) return;
+    found.add(at);
+    childrenOf(at, kind).forEach((c) => walk(c.id));
+  };
+  walk(id);
+  return found;
+}
+
+/** The ancestors of an item, nearest first. */
+function ancestorsOf(id: string, kind: Kind = "col"): string[] {
+  const parentOf = (at: string) => nodesOf(kind).find((c) => c.id === at)?.parent;
+  const out: string[] = [];
+  for (let at = parentOf(id); at && !out.includes(at); at = parentOf(at)) out.push(at);
+  return out;
+}
+
+/** The collections and tags opened in the sidebar (their ids never meet). */
+const openCollections = new Set<string>(JSON.parse(stored("openCollections", "[]")) as string[]);
+const saveOpenCollections = () => store("openCollections", JSON.stringify([...openCollections]));
+
 function indexLookups() {
   familiesByKey.clear();
   for (const fam of state.families) familiesByKey.set(fam.key, fam);
   activations.clear();
   counts.clear();
   collectionMembers.clear();
-  for (const [id, faces] of Object.entries(state.lib?.membership ?? {})) collectionMembers.set(id, new Set(faces));
+  // A collection holds its own fonts and those of the collections inside it.
+  const membership = state.lib?.membership ?? {};
+  const members = (id: string, seen: Set<string>): string[] => {
+    if (seen.has(id)) return [];
+    seen.add(id);
+    return [...(membership[id] ?? []), ...childrenOf(id).flatMap((c) => members(c.id, seen))];
+  };
+  for (const c of state.lib?.collections ?? []) collectionMembers.set(c.id, new Set(members(c.id, new Set())));
   tagMembers.clear();
   for (const [id, faces] of Object.entries(state.lib?.tagMembership ?? {})) tagMembers.set(id, new Set(faces));
 }
@@ -472,7 +514,7 @@ function matches(family: Family, key: string): boolean {
     const members = collectionMembers.get(key.slice(4));
     return !!members && family.faces.some((f) => members.has(f.id));
   }
-  if (key.startsWith("tag:")) return hasTag(family, key.slice(4));
+  if (key.startsWith("tag:")) return inTag(family, key.slice(4));
   if (key.startsWith("set:")) return inSmartSet(family, key.slice(4));
   return true;
 }
@@ -533,7 +575,9 @@ function visibleFamilies(): Family[] {
 
 const familyByKey = (key: string | null) => (key === null ? null : (familiesByKey.get(key) ?? null));
 const familiesInCollection = (id: string) => state.families.filter((f) => matches(f, `col:${id}`));
-const familiesWithTag = (id: string) => state.families.filter((f) => hasTag(f, id));
+/** A tag also holds what is tagged with the tags inside it; its chip, on a card, only shows what is set on the family. */
+const inTag = (family: Family, id: string) => [...within(id, "tag")].some((tag) => hasTag(family, tag));
+const familiesWithTag = (id: string) => state.families.filter((f) => inTag(f, id));
 const familiesInSet = (id: string) => state.families.filter((f) => inSmartSet(f, id));
 
 // ------------------------------------------------------------------ Google Fonts data
@@ -1038,11 +1082,16 @@ async function promptText(title: string, value = ""): Promise<string | null> {
   });
 }
 
-async function newCollection(families: Family[] = []) {
+async function newCollection(families: Family[] = [], parent: string | null = null) {
   if (!canEdit()) return;
-  const name = await promptText(t("New collection"));
+  const name = await promptText(parent ? t("New subcollection") : t("New collection"));
   if (!name) return;
   const id = await run(api.createCollection(name));
+  if (id && parent) {
+    await run(api.moveCollection(id, parent));
+    openCollections.add(parent);
+    saveOpenCollections();
+  }
   if (id && families.length) await libraryAction(families, () => api.addToCollection(id, families.map((f) => f.name)));
   if (id) {
     state.sidebar = `col:${id}`;
@@ -1050,10 +1099,10 @@ async function newCollection(families: Family[] = []) {
   }
 }
 
-async function newTag(smart: boolean, families: Family[] = []) {
+async function newTag(smart: boolean, families: Family[] = [], parent: string | null = null) {
   if (!canEdit()) return;
   const draft = await editTag(
-    smart ? t("New smart tag") : t("New tag"),
+    smart ? (parent ? t("New smart subtag") : t("New smart tag")) : parent ? t("New subtag") : t("New tag"),
     { name: "", color: "blue", rule: smart ? { match: "all", conditions: [] } : null },
     countRule,
     classLabels(),
@@ -1061,6 +1110,11 @@ async function newTag(smart: boolean, families: Family[] = []) {
   if (!draft) return;
   const id = await run(api.createTag(draft.name, draft.color, draft.rule && JSON.stringify(draft.rule)));
   if (!id) return;
+  if (parent) {
+    await run(api.moveTag(id, parent));
+    openCollections.add(parent);
+    saveOpenCollections();
+  }
   if (!smart && families.length) await libraryAction(families, () => api.setTagged(id, families.map((f) => f.name), true));
   if (!families.length) {
     state.sidebar = `tag:${id}`;
@@ -1306,27 +1360,42 @@ function renderSidebar() {
        ${glyph}<span class="nav-label">${esc(label)}</span>
        <span class="badge">${count(key)}</span>
      </button>`;
-  const section = (label: string, action = "") => `<div class="nav-section"><span>${esc(label)}</span>${action}</div>`;
+  const section = (label: string, action = "", attrs = "") => `<div class="nav-section" ${attrs}><span>${esc(label)}</span>${action}</div>`;
 
   const classes = Object.entries(classLabels())
     .filter(([k]) => countOf(`class:${k}`))
     .map(([k, label]) => item(`class:${k}`, label, icon("shapes")))
     .join("");
 
-  const collections = (state.lib?.collections ?? [])
-    .map((c) => item(`col:${c.id}`, c.name, icon("folder"), `data-collection="${esc(c.id)}"`))
-    .join("");
-
-  const tags = (state.lib?.tags ?? [])
-    .map((tg) =>
-      item(
-        `tag:${tg.id}`,
-        tg.name,
-        `<span class="nav-swatch"><span class="tag-dot${tg.rule !== null ? " smart" : ""}" style="background:${tagColor(tg.color)};--c:${tagColor(tg.color)}"></span></span>`,
-        `data-tag="${esc(tg.id)}"${tg.rule !== null ? ` title="${esc(t("Smart tag: fills itself according to its rules"))}"` : ""}`,
-      ),
-    )
-    .join("");
+  // What is being shown is never hidden inside a closed one.
+  const [shown, shownId] = state.sidebar.split(":");
+  if (shown === "col" || shown === "tag") ancestorsOf(shownId, shown).forEach((id) => openCollections.add(id));
+  /** Collections or tags, each with the fold that opens what it holds. */
+  const tree = (kind: Kind, parent: string | null, depth: number): string => {
+    const nested = nodesOf(kind).some((c) => c.parent);
+    return childrenOf(parent, kind)
+      .map((c) => {
+        const inside = childrenOf(c.id, kind).length;
+        const open = inside > 0 && openCollections.has(c.id);
+        const fold = nested
+          ? `<span class="fold${open ? " open" : ""}${inside ? "" : " none"}" data-fold="${esc(c.id)}" role="button" aria-expanded="${open}" aria-label="${esc(open ? t("Collapse") : t("Expand"))}">${inside ? icon("chevron", 12) : ""}</span>`
+          : "";
+        const style = `draggable="true" style="--depth:${depth}"`;
+        const row =
+          kind === "col"
+            ? item(`col:${c.id}`, c.name, fold + icon("folder"), `data-collection="${esc(c.id)}" ${style}`)
+            : (() => {
+                const tg = c as Tag;
+                const dot = `<span class="nav-swatch"><span class="tag-dot${tg.rule !== null ? " smart" : ""}" style="background:${tagColor(tg.color)};--c:${tagColor(tg.color)}"></span></span>`;
+                const title = tg.rule !== null ? ` title="${esc(t("Smart tag: fills itself according to its rules"))}"` : "";
+                return item(`tag:${tg.id}`, tg.name, fold + dot, `data-tag="${esc(tg.id)}" ${style}${title}`);
+              })();
+        return row + (open ? tree(kind, c.id, depth + 1) : "");
+      })
+      .join("");
+  };
+  const collections = tree("col", null, 0);
+  const tags = tree("tag", null, 0);
 
   const smartSets = (state.lib?.smartSets ?? [])
     .map((s) => item(`set:${s.id}`, s.name, icon("smartSet"), `data-set="${esc(s.id)}"`))
@@ -1346,9 +1415,9 @@ function renderSidebar() {
     ${settings.google ? section(t("Online")) + item("google", "Google Fonts", icon("globe")) : ""}
     ${classes ? section(t("Classification")) + classes : ""}
     ${smartSets ? section(t("Smart sets")) + smartSets : ""}
-    ${section(t("Collections"), `<button id="new-collection" title="${esc(t("New collection"))}" aria-label="${esc(t("New collection"))}">${icon("plus", 14)}</button>`)}
+    ${section(t("Collections"), `<button id="new-collection" title="${esc(t("New collection"))}" aria-label="${esc(t("New collection"))}">${icon("plus", 14)}</button>`, "data-collections-top")}
     ${collections || `<p class="muted small nav-empty">${t("Create a collection, then drag cards into it.")}</p>`}
-    ${section(t("Tags"), `<button id="new-tag" title="${esc(t("New tag"))}" aria-label="${esc(t("New tag"))}">${icon("plus", 14)}</button>`)}
+    ${section(t("Tags"), `<button id="new-tag" title="${esc(t("New tag"))}" aria-label="${esc(t("New tag"))}">${icon("plus", 14)}</button>`, "data-tags-top")}
     ${tags || `<p class="muted small nav-empty">${t("Smart tags fill themselves according to your rules.")}</p>`}
   `;
 }
@@ -2960,7 +3029,11 @@ function familyMenu(families: Family[]): (MenuItem | "-")[] {
   );
   if (state.sidebar.startsWith("col:")) {
     const id = state.sidebar.slice(4);
-    items.push({ label: t("Remove from this collection"), action: () => run(api.removeFromCollection(id, names)), edit: true });
+    // Only a font put in this collection itself: one that comes from a collection inside it is removed there.
+    const direct = new Set(state.lib?.membership[id] ?? []);
+    if (families.some((f) => f.faces.some((face) => direct.has(face.id)))) {
+      items.push({ label: t("Remove from this collection"), action: () => run(api.removeFromCollection(id, names)), edit: true });
+    }
   }
   items.push("-");
   const installed = families.filter((f) => f.system);
@@ -3002,6 +3075,11 @@ function tagMenu(id: string): (MenuItem | "-")[] {
     { label: t("Deactivate the tag's fonts"), action: () => setScope(familiesWithTag(id), "none") },
     "-",
     { label: tag.rule !== null ? t("Edit the rules…") : t("Edit…"), action: () => editExistingTag(tag), edit: true },
+    { label: t("New subtag…"), action: () => newTag(false, [], id), edit: true },
+    { label: t("New smart subtag…"), action: () => newTag(true, [], id), edit: true },
+    "-",
+    ...moveItems("tag", id),
+    "-",
     {
       label: t("Delete the tag…"),
       danger: true,
@@ -3017,6 +3095,23 @@ function tagMenu(id: string): (MenuItem | "-")[] {
       },
     },
   ];
+}
+
+/** "Move to": the top, then every collection or tag but the item itself and what it holds, indented like the sidebar. */
+function moveItems(kind: Kind, id: string): MenuItem[] {
+  const current = nodesOf(kind).find((c) => c.id === id)?.parent ?? null;
+  const inside = within(id, kind);
+  const move = (parent: string | null) => () => run(kind === "col" ? api.moveCollection(id, parent) : api.moveTag(id, parent));
+  const places: MenuItem[] = [];
+  const list = (parent: string | null, depth: number) => {
+    for (const c of childrenOf(parent, kind)) {
+      if (inside.has(c.id)) continue;
+      places.push({ label: `${current === c.id ? "✓" : "  "} ${"    ".repeat(depth)}${c.name}`, edit: true, action: move(c.id) });
+      list(c.id, depth + 1);
+    }
+  };
+  list(null, 0);
+  return [{ label: t("Move to"), header: true, edit: true }, { label: `${current ? "  " : "✓"} ${t("Top level")}`, edit: true, action: move(null) }, ...places];
 }
 
 function collectionMenu(id: string): (MenuItem | "-")[] {
@@ -3035,6 +3130,10 @@ function collectionMenu(id: string): (MenuItem | "-")[] {
         if (name) run(api.renameCollection(id, name));
       },
     },
+    { label: t("New subcollection…"), edit: true, action: () => newCollection([], id) },
+    "-",
+    ...moveItems("col", id),
+    "-",
     { label: t("Delete the collection"), danger: true, action: () => run(api.deleteCollection(id)), edit: true },
   ];
 }
@@ -3169,6 +3268,13 @@ function wire() {
   sidebar.addEventListener("click", (e) => {
     const target = e.target as HTMLElement;
     if (target.closest("#new-collection")) return void newCollection();
+    const fold = target.closest<HTMLElement>("[data-fold]");
+    if (fold) {
+      const id = fold.dataset.fold!;
+      openCollections.has(id) ? openCollections.delete(id) : openCollections.add(id);
+      saveOpenCollections();
+      return renderSidebar();
+    }
     const addTag = target.closest<HTMLElement>("#new-tag");
     if (addTag)
       return menuBelow(addTag, [
@@ -3196,6 +3302,49 @@ function wire() {
     e.preventDefault();
     const { collection, tag, set } = el.dataset;
     showMenu(e.clientX, e.clientY, collection ? collectionMenu(collection) : tag ? tagMenu(tag) : smartSetMenu(set!));
+  });
+  // Drag a collection or a tag onto another of its kind to put it inside, or onto the heading of
+  // its section for the top.
+  const NODE_TYPE = "application/x-typeshelf-node";
+  let dragged: { kind: Kind; id: string } | null = null;
+  const nodeDrop = (e: DragEvent) => {
+    if (!dragged || !e.dataTransfer?.types.includes(NODE_TYPE)) return null;
+    const attr = dragged.kind === "col" ? "collection" : "tag";
+    return (e.target as HTMLElement).closest<HTMLElement>(`[data-${attr}], [data-${attr === "tag" ? "tags" : "collections"}-top]`);
+  };
+  sidebar.addEventListener("dragstart", (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>("[data-collection], [data-tag]");
+    if (!el || !e.dataTransfer) return;
+    dragged = el.dataset.collection ? { kind: "col", id: el.dataset.collection } : { kind: "tag", id: el.dataset.tag! };
+    e.dataTransfer.setData(NODE_TYPE, dragged.id);
+    e.dataTransfer.effectAllowed = "move";
+  });
+  sidebar.addEventListener("dragend", () => (dragged = null));
+  sidebar.addEventListener("dragover", (e) => {
+    const el = nodeDrop(e);
+    if (!el || !canEdit()) return;
+    e.preventDefault();
+    el.classList.add("drop-target");
+  });
+  sidebar.addEventListener("dragleave", (e) =>
+    (e.target as HTMLElement).closest("[data-collection], [data-collections-top], [data-tag], [data-tags-top]")?.classList.remove("drop-target"),
+  );
+  sidebar.addEventListener("drop", (e) => {
+    const el = nodeDrop(e);
+    if (!el || !dragged) return;
+    e.preventDefault();
+    el.classList.remove("drop-target");
+    const { kind, id } = dragged;
+    dragged = null;
+    const parent = (kind === "col" ? el.dataset.collection : el.dataset.tag) ?? null;
+    if (parent && within(id, kind).has(parent)) return toast(t("Cannot go inside itself"), true);
+    if (nodesOf(kind).find((c) => c.id === id)?.parent !== parent) {
+      if (parent) {
+        openCollections.add(parent);
+        saveOpenCollections();
+      }
+      void run(kind === "col" ? api.moveCollection(id, parent) : api.moveTag(id, parent));
+    }
   });
   // Drag a family from the list onto a collection or a manual tag.
   const dropTarget = (e: Event) => {

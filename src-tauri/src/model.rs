@@ -95,6 +95,8 @@ pub struct Tag {
     pub color: String,
     pub rule: Option<String>,
     pub created_at: i64,
+    /// The tag this one sits in, none at the top.
+    pub parent: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -103,6 +105,8 @@ pub struct Collection {
     pub id: String,
     pub name: String,
     pub created_at: i64,
+    /// The collection this one sits in, none at the top.
+    pub parent: Option<String>,
 }
 
 /// A saved search: its `query` (JSON, evaluated by the interface) picks the families.

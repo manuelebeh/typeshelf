@@ -578,6 +578,37 @@ fn rename_collection(state: State<AppState>, id: String, name: String) -> CmdRes
     commit(&state, Op::CollectionRename { id, name: required(&name)? })
 }
 
+/// Puts a collection inside another (`parent`), or back at the top.
+#[tauri::command]
+fn move_collection(state: State<AppState>, id: String, parent: Option<String>) -> CmdResult<()> {
+    let collections = current(&state).lock().collections()?;
+    check_move(collections.iter().map(|c| (c.id.as_str(), c.parent.as_deref())).collect(), &id, parent.as_deref())?;
+    commit(&state, Op::CollectionMove { id, parent })
+}
+
+/// Puts a tag inside another (`parent`), or back at the top.
+#[tauri::command]
+fn move_tag(state: State<AppState>, id: String, parent: Option<String>) -> CmdResult<()> {
+    let tags = current(&state).lock().tags()?;
+    check_move(tags.iter().map(|t| (t.id.as_str(), t.parent.as_deref())).collect(), &id, parent.as_deref())?;
+    commit(&state, Op::TagMove { id, parent })
+}
+
+/// A collection or a tag (`nodes`: id and parent) cannot go inside itself or inside what it holds.
+fn check_move(nodes: HashMap<&str, Option<&str>>, id: &str, parent: Option<&str>) -> CmdResult<()> {
+    if !nodes.contains_key(id) {
+        return Err("Not found".into());
+    }
+    let mut at = parent;
+    while let Some(current) = at {
+        if current == id {
+            return Err("Cannot go inside itself".into());
+        }
+        at = *nodes.get(current).ok_or("Not found")?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn delete_collection(state: State<AppState>, id: String) -> CmdResult<()> {
     commit(&state, Op::CollectionDelete { id })
@@ -915,6 +946,8 @@ pub fn run() {
             set_note,
             create_collection,
             rename_collection,
+            move_collection,
+            move_tag,
             delete_collection,
             add_to_collection,
             remove_from_collection,
@@ -996,6 +1029,80 @@ mod tests {
         fs::remove_dir_all(root.join("Caches")).unwrap();
         assert_eq!(content(&AppState::for_tests(&root)), before);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn collections_nest_without_loops() {
+        let root = temp_root("nesting");
+        let state = AppState::for_tests(&root);
+        let [a, b, c] = ["A", "B", "C"].map(|name| create_collection_in(&state, name));
+        let parents = |state: &AppState| {
+            let mut found: Vec<_> = current(state)
+                .lock()
+                .collections()
+                .unwrap()
+                .into_iter()
+                .filter(|c| c.name.len() == 1)
+                .map(|c| (c.name, c.parent))
+                .collect();
+            found.sort();
+            found
+        };
+        move_collection_in(&state, &b, Some(&a)).unwrap();
+        move_collection_in(&state, &c, Some(&b)).unwrap();
+        assert_eq!(parents(&state), [("A".into(), None), ("B".into(), Some(a.clone())), ("C".into(), Some(b.clone()))]);
+        // Inside itself, or inside what it holds.
+        assert!(move_collection_in(&state, &a, Some(&a)).is_err());
+        assert!(move_collection_in(&state, &a, Some(&c)).is_err());
+        // A journal that says so anyway (two computers moved things the other way) is not followed.
+        commit(&state, Op::CollectionMove { id: a.clone(), parent: Some(c.clone()) }).unwrap();
+        assert_eq!(parents(&state)[0], ("A".into(), None));
+        // Deleting B lifts C up to A.
+        commit(&state, Op::CollectionDelete { id: b }).unwrap();
+        assert_eq!(parents(&state), [("A".into(), None), ("C".into(), Some(a.clone()))]);
+        move_collection_in(&state, &c, None).unwrap();
+        assert_eq!(parents(&state), [("A".into(), None), ("C".into(), None)]);
+        // Replaying the journal gives the same tree.
+        drop(state);
+        fs::remove_dir_all(root.join("Caches")).unwrap();
+        assert_eq!(parents(&AppState::for_tests(&root)), [("A".into(), None), ("C".into(), None)]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tags_nest_like_collections() {
+        let root = temp_root("tag-nesting");
+        let state = AppState::for_tests(&root);
+        let save = |id: &str| {
+            commit(&state, Op::TagSave { id: id.into(), name: id.into(), color: "red".into(), rule: None, created_at: 1 }).unwrap();
+        };
+        for id in ["x", "y", "z"] {
+            save(id);
+        }
+        let parents = |state: &AppState| {
+            let mut found: Vec<_> =
+                current(state).lock().tags().unwrap().into_iter().filter(|t| t.id.len() == 1).map(|t| (t.id, t.parent)).collect();
+            found.sort();
+            found
+        };
+        commit(&state, Op::TagMove { id: "y".into(), parent: Some("x".into()) }).unwrap();
+        commit(&state, Op::TagMove { id: "z".into(), parent: Some("y".into()) }).unwrap();
+        commit(&state, Op::TagMove { id: "x".into(), parent: Some("z".into()) }).unwrap();
+        assert_eq!(parents(&state), [("x".into(), None), ("y".into(), Some("x".into())), ("z".into(), Some("y".into()))]);
+        let tags = current(&state).lock().tags().unwrap();
+        assert!(check_move(tags.iter().map(|t| (t.id.as_str(), t.parent.as_deref())).collect(), "x", Some("z")).is_err());
+        commit(&state, Op::TagDelete { id: "y".into() }).unwrap();
+        assert_eq!(parents(&state), [("x".into(), None), ("z".into(), Some("x".into()))]);
+        drop(state);
+        fs::remove_dir_all(root.join("Caches")).unwrap();
+        assert_eq!(parents(&AppState::for_tests(&root)), [("x".into(), None), ("z".into(), Some("x".into()))]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn move_collection_in(state: &AppState, id: &str, parent: Option<&str>) -> CmdResult<()> {
+        let collections = current(state).lock().collections()?;
+        check_move(collections.iter().map(|c| (c.id.as_str(), c.parent.as_deref())).collect(), id, parent)?;
+        commit(state, Op::CollectionMove { id: id.into(), parent: parent.map(String::from) })
     }
 
     fn create_collection_in(state: &AppState, name: &str) -> String {

@@ -111,6 +111,9 @@ pub enum Op {
     CollectionCreate { id: String, name: String, created_at: i64 },
     #[serde(rename = "collection.rename")]
     CollectionRename { id: String, name: String },
+    /// Puts a collection inside another, or back at the top.
+    #[serde(rename = "collection.move")]
+    CollectionMove { id: String, parent: Option<String> },
     #[serde(rename = "collection.delete")]
     CollectionDelete { id: String },
     #[serde(rename = "collection.add")]
@@ -119,6 +122,9 @@ pub enum Op {
     CollectionRemove { id: String, faces: Vec<String> },
     #[serde(rename = "tag.save")]
     TagSave { id: String, name: String, color: String, rule: Option<String>, created_at: i64 },
+    /// Puts a tag inside another, or back at the top.
+    #[serde(rename = "tag.move")]
+    TagMove { id: String, parent: Option<String> },
     #[serde(rename = "tag.delete")]
     TagDelete { id: String },
     #[serde(rename = "tag.set")]

@@ -55,13 +55,13 @@ const SCHEMA: &str = "
         PRIMARY KEY (face_id, path, face_index)
     );
     CREATE INDEX face_version_path ON face_version(path);
-    CREATE TABLE collection (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL);
+    CREATE TABLE collection (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL, parent TEXT);
     CREATE TABLE collection_face (
         collection_id TEXT NOT NULL REFERENCES collection(id) ON DELETE CASCADE,
         face_id TEXT NOT NULL REFERENCES face(id) ON DELETE CASCADE,
         PRIMARY KEY (collection_id, face_id)
     );
-    CREATE TABLE tag (id TEXT PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL, rule TEXT, created_at INTEGER NOT NULL);
+    CREATE TABLE tag (id TEXT PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL, rule TEXT, created_at INTEGER NOT NULL, parent TEXT);
     CREATE TABLE face_tag (
         tag_id TEXT NOT NULL REFERENCES tag(id) ON DELETE CASCADE,
         face_id TEXT NOT NULL REFERENCES face(id) ON DELETE CASCADE,
@@ -195,9 +195,20 @@ impl Db {
 
     // ---- Collections, tags, smart sets ----
 
+    /// The cache of a library that is not open may be from a build that had no nesting.
+    fn has_parent_column(&self, table: &str) -> R<bool> {
+        self.conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = 'parent')", [table], |r| r.get(0)).map_err(err)
+    }
+
     pub fn collections(&self) -> R<Vec<Collection>> {
-        let mut stmt = self.conn.prepare("SELECT id, name, created_at FROM collection ORDER BY name COLLATE NOCASE").map_err(err)?;
-        let rows = stmt.query_map([], |r| Ok(Collection { id: r.get(0)?, name: r.get(1)?, created_at: r.get(2)? })).map_err(err)?;
+        let parent = if self.has_parent_column("collection")? { "parent" } else { "NULL" };
+        let mut stmt = self
+            .conn
+            .prepare(&format!("SELECT id, name, created_at, {parent} FROM collection ORDER BY name COLLATE NOCASE"))
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([], |r| Ok(Collection { id: r.get(0)?, name: r.get(1)?, created_at: r.get(2)?, parent: r.get(3)? }))
+            .map_err(err)?;
         rows.collect::<Result<_, _>>().map_err(err)
     }
 
@@ -206,9 +217,15 @@ impl Db {
     }
 
     pub fn tags(&self) -> R<Vec<Tag>> {
-        let mut stmt = self.conn.prepare("SELECT id, name, color, rule, created_at FROM tag ORDER BY name COLLATE NOCASE").map_err(err)?;
+        let parent = if self.has_parent_column("tag")? { "parent" } else { "NULL" };
+        let mut stmt = self
+            .conn
+            .prepare(&format!("SELECT id, name, color, rule, created_at, {parent} FROM tag ORDER BY name COLLATE NOCASE"))
+            .map_err(err)?;
         let rows = stmt
-            .query_map([], |r| Ok(Tag { id: r.get(0)?, name: r.get(1)?, color: r.get(2)?, rule: r.get(3)?, created_at: r.get(4)? }))
+            .query_map([], |r| {
+                Ok(Tag { id: r.get(0)?, name: r.get(1)?, color: r.get(2)?, rule: r.get(3)?, created_at: r.get(4)?, parent: r.get(5)? })
+            })
             .map_err(err)?;
         rows.collect::<Result<_, _>>().map_err(err)
     }
@@ -251,6 +268,36 @@ fn entry(tx: &Transaction, id: &str) -> rusqlite::Result<String> {
 }
 
 /// One change. Changes to something that is gone do nothing: deleting wins over editing.
+/// Puts a collection or a tag (`table`) inside another. Journals of several computers can
+/// disagree: a move that would make a loop, or into one that is gone, changes nothing.
+fn move_node(tx: &Transaction, table: &str, id: &str, parent: Option<&str>) -> rusqlite::Result<()> {
+    if let Some(parent) = parent {
+        let loops: bool = tx.query_row(
+            &format!(
+                "WITH RECURSIVE above(id) AS (
+                     SELECT ?1 UNION SELECT n.parent FROM {table} n JOIN above ON n.id = above.id WHERE n.parent IS NOT NULL
+                 ) SELECT EXISTS(SELECT 1 FROM above WHERE id = ?2)"
+            ),
+            params![parent, id],
+            |r| r.get(0),
+        )?;
+        if loops {
+            return Ok(());
+        }
+    }
+    tx.execute(
+        &format!("UPDATE {table} SET parent = ?1 WHERE id = ?2 AND (?1 IS NULL OR EXISTS(SELECT 1 FROM {table} WHERE id = ?1))"),
+        params![parent, id],
+    )?;
+    Ok(())
+}
+
+/// What was inside a collection or a tag that goes takes its place.
+fn lift_children(tx: &Transaction, table: &str, id: &str) -> rusqlite::Result<()> {
+    tx.execute(&format!("UPDATE {table} SET parent = (SELECT parent FROM {table} WHERE id = ?1) WHERE parent = ?1"), [id])?;
+    Ok(())
+}
+
 fn apply(tx: &Transaction, op: &Op, here: &Here) -> rusqlite::Result<()> {
     match op {
         Op::Device { .. } => {}
@@ -296,7 +343,9 @@ fn apply(tx: &Transaction, op: &Op, here: &Here) -> rusqlite::Result<()> {
         Op::CollectionRename { id, name } => {
             tx.execute("UPDATE collection SET name = ?1 WHERE id = ?2", params![name, id])?;
         }
+        Op::CollectionMove { id, parent } => move_node(tx, "collection", id, parent.as_deref())?,
         Op::CollectionDelete { id } => {
+            lift_children(tx, "collection", id)?;
             tx.execute("DELETE FROM collection WHERE id = ?1", [id])?;
         }
         Op::CollectionAdd { id, faces } => {
@@ -325,7 +374,9 @@ fn apply(tx: &Transaction, op: &Op, here: &Here) -> rusqlite::Result<()> {
                 tx.execute("DELETE FROM face_tag WHERE tag_id = ?1", [id])?;
             }
         }
+        Op::TagMove { id, parent } => move_node(tx, "tag", id, parent.as_deref())?,
         Op::TagDelete { id } => {
+            lift_children(tx, "tag", id)?;
             tx.execute("DELETE FROM tag WHERE id = ?1", [id])?;
             // Saving a tag creates it: without this, a concurrent edit would bring it back.
             tx.execute("INSERT OR IGNORE INTO deleted_tag (id) VALUES (?1)", [id])?;

@@ -63,17 +63,18 @@ const collections: Collection[] = ["Projects", "Brand identity", "Web & screens"
   id: `default-col-${i}`,
   name,
   createdAt: i,
+  parent: null,
 }));
 const membership: Record<string, string[]> = { "default-col-0": [faces[0].id, faces[1].id, faces[2].id] };
 const rule = (field: string, op: string, value = "") => JSON.stringify({ match: "all", conditions: [{ field, op, value }] });
 const tags: Tag[] = [
-  { id: "default-tag-0", name: "Headings", color: "red", rule: null, createdAt: 0 },
-  { id: "default-tag-1", name: "Body text", color: "blue", rule: null, createdAt: 1 },
-  { id: "default-tag-2", name: "Handwritten", color: "purple", rule: null, createdAt: 2 },
-  { id: "default-tag-3", name: "Fancy", color: "orange", rule: null, createdAt: 3 },
-  { id: "default-tag-4", name: "Variable", color: "teal", rule: rule("variable", "isTrue"), createdAt: 4 },
-  { id: "default-tag-5", name: "Monospace", color: "gray", rule: rule("mono", "isTrue"), createdAt: 5 },
-  { id: "default-tag-6", name: "Script & calligraphy", color: "pink", rule: rule("classification", "is", "script"), createdAt: 6 },
+  { id: "default-tag-0", name: "Headings", color: "red", rule: null, createdAt: 0, parent: null },
+  { id: "default-tag-1", name: "Body text", color: "blue", rule: null, createdAt: 1, parent: null },
+  { id: "default-tag-2", name: "Handwritten", color: "purple", rule: null, createdAt: 2, parent: null },
+  { id: "default-tag-3", name: "Fancy", color: "orange", rule: null, createdAt: 3, parent: null },
+  { id: "default-tag-4", name: "Variable", color: "teal", rule: rule("variable", "isTrue"), createdAt: 4, parent: null },
+  { id: "default-tag-5", name: "Monospace", color: "gray", rule: rule("mono", "isTrue"), createdAt: 5, parent: null },
+  { id: "default-tag-6", name: "Script & calligraphy", color: "pink", rule: rule("classification", "is", "script"), createdAt: 6, parent: null },
 ];
 const tagMembership: Record<string, string[]> = { "default-tag-0": [faces[6].id] };
 const activation: Record<string, Scope> = { [faces[3].path]: "persistent", [faces[4].path]: "temporary" };
@@ -383,12 +384,22 @@ const commands: Record<string, (a: any) => unknown> = {
   },
   create_collection: ({ name }: { name: string }) => {
     const id = `c${collections.length + 1}`;
-    collections.push({ id, name, createdAt: 0 });
+    collections.push({ id, name, createdAt: 0, parent: null });
     return id;
   },
   rename_collection: ({ id, name }: { id: string; name: string }) =>
     collections.filter((c) => c.id === id).forEach((c) => (c.name = name)),
-  delete_collection: ({ id }: { id: string }) => collections.splice(collections.findIndex((c) => c.id === id), 1),
+  move_collection: ({ id, parent }: { id: string; parent: string | null }) => {
+    for (let at = parent; at; at = collections.find((c) => c.id === at)?.parent ?? null) {
+      if (at === id) throw "A collection cannot go inside itself";
+    }
+    collections.filter((c) => c.id === id).forEach((c) => (c.parent = parent));
+  },
+  delete_collection: ({ id }: { id: string }) => {
+    const gone = collections.find((c) => c.id === id);
+    collections.filter((c) => c.parent === id).forEach((c) => (c.parent = gone?.parent ?? null));
+    collections.splice(collections.findIndex((c) => c.id === id), 1);
+  },
   add_to_collection: ({ id, families }: { id: string; families: string[] }) => {
     membership[id] = [...new Set([...(membership[id] ?? []), ...familyFaces(families).map((f) => f.id)])];
   },
@@ -398,12 +409,22 @@ const commands: Record<string, (a: any) => unknown> = {
   },
   create_tag: ({ name, color, rule }: { name: string; color: string; rule: string | null }) => {
     const id = `t${tags.length + 1}`;
-    tags.push({ id, name, color, rule, createdAt: 0 });
+    tags.push({ id, name, color, rule, createdAt: 0, parent: null });
     return id;
   },
   update_tag: ({ id, name, color, rule }: { id: string; name: string; color: string; rule: string | null }) =>
     tags.filter((t) => t.id === id).forEach((t) => Object.assign(t, { name, color, rule })),
-  delete_tag: ({ id }: { id: string }) => tags.splice(tags.findIndex((t) => t.id === id), 1),
+  move_tag: ({ id, parent }: { id: string; parent: string | null }) => {
+    for (let at = parent; at; at = tags.find((t) => t.id === at)?.parent ?? null) {
+      if (at === id) throw "A tag cannot go inside itself";
+    }
+    tags.filter((t) => t.id === id).forEach((t) => (t.parent = parent));
+  },
+  delete_tag: ({ id }: { id: string }) => {
+    const gone = tags.find((t) => t.id === id);
+    tags.filter((t) => t.parent === id).forEach((t) => (t.parent = gone?.parent ?? null));
+    tags.splice(tags.findIndex((t) => t.id === id), 1);
+  },
   set_tagged: ({ id, families, tagged }: { id: string; families: string[]; tagged: boolean }) => {
     const ids = familyFaces(families).map((f) => f.id);
     const current = new Set(tagMembership[id] ?? []);
