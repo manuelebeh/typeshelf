@@ -259,7 +259,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 .size-control { display: flex; align-items: center; gap: 10px; color: var(--text-2); }
 .aa { font-size: 13px; font-weight: 500; }
 #preview-size { width: 120px; }
-#preview-size-label { width: 22px; text-align: right; color: var(--text-2); font-size: 12px; }
+#preview-size-value { width: 52px; height: 26px; padding: 0 4px 0 8px; text-align: right; color: var(--text-2); font-size: 12px; }
 .ghost-input {
   flex: 1;
   min-width: 80px;
@@ -321,7 +321,7 @@ body.resizing { cursor: col-resize; user-select: none; }
   .search-field { width: auto; flex: 1 1 0; min-width: 80px; }
 }
 @container (max-width: 560px) {
-  .size-control, .ghost-input { display: none; }
+  .size-control, .ghost-input, #preview-texts-button, #wrap-button { display: none; }
 }
 
 .list-head { display: flex; align-items: baseline; gap: 10px; padding: 16px 22px 4px; flex: none; }
@@ -393,6 +393,15 @@ body.resizing { cursor: col-resize; user-select: none; }
 .design-art { position: absolute; inset: 0; background-repeat: no-repeat; }
 .design-box { position: absolute; width: max-content; }
 .design-box .design-run { overflow: visible; }
+/* "Wrap": three lines instead of one, so that every card stays the same height. */
+.family-list.wrap .preview {
+  height: calc(var(--preview-size, 28px) * 1.3 * 3);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
 .preview.more { mask-image: linear-gradient(#000 70%, transparent); }
 .pill {
   white-space: nowrap;
