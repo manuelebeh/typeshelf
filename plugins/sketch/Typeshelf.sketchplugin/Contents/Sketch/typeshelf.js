@@ -278,6 +278,43 @@ function layerStyle(style) {
   return out;
 }
 
+/** The artboard (or frame) holding the layer: its ancestor lying directly on the page. */
+function artboardOf(layer) {
+  var item = layer;
+  while (item.parent && item.parent.type !== "Page") item = item.parent;
+  return item.id === layer.id ? null : item;
+}
+
+/** The box of the layer, from the top left of its artboard; rotations of its groups are ignored. */
+function frameOf(layer, artboard) {
+  var x = layer.frame.x;
+  var y = layer.frame.y;
+  for (var parent = layer.parent; parent.id !== artboard.id; parent = parent.parent) {
+    x += parent.frame.x;
+    y += parent.frame.y;
+  }
+  var rotation = (layer.transform && layer.transform.rotation) || 0;
+  return { x: x, y: y, width: layer.frame.width, height: layer.frame.height, rotation: rotation, wrap: !!layer.fixedWidth };
+}
+
+/** A PNG of the artboard without those layers, which are shown again. */
+function pictureWithout(artboard, layers) {
+  var scale = Math.min(2, 1600 / Math.max(artboard.frame.width, artboard.frame.height));
+  var shown = layers.filter(function (layer) {
+    return !layer.hidden;
+  });
+  try {
+    shown.forEach(function (layer) {
+      layer.hidden = true;
+    });
+    return sketch.export(artboard, { formats: "png", output: false, scales: String(scale) }).toString("base64");
+  } finally {
+    shown.forEach(function (layer) {
+      layer.hidden = false;
+    });
+  }
+}
+
 /** The selected text and the style of its first character. */
 function readSelection() {
   var found = selectedText();
@@ -310,6 +347,17 @@ function readSelection() {
     selection.shadow = effects.shadow;
     if (effects.color) selection.color = effects.color;
     selection.approximate = approximate;
+  } catch (e) {
+    log("Typeshelf: " + e);
+  }
+  // Without its place or its picture, the text is still previewed.
+  try {
+    var artboard = artboardOf(layer);
+    if (artboard) {
+      selection.frame = frameOf(layer, artboard);
+      selection.artboard = { width: artboard.frame.width, height: artboard.frame.height };
+      selection.backdrop = { image: pictureWithout(artboard, found.layers) };
+    }
   } catch (e) {
     log("Typeshelf: " + e);
   }

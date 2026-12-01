@@ -93,8 +93,87 @@ function typeshelfHex(color) {
   return out;
 }
 
+/*
+ * Where the text stands in the composition. Parented and 3D layers are not placed: their
+ * position says nothing about where they show.
+ */
+function typeshelfPlace(comp, layer, doc, lines) {
+  if (layer.parent || layer.threeDLayer) return false;
+  var transform = layer.property("ADBE Transform Group");
+  var position = transform.property("ADBE Position").value;
+  var anchor = transform.property("ADBE Anchor Point").value;
+  var scale = transform.property("ADBE Scale").value;
+  var degrees = transform.property("ADBE Rotate Z").value;
+  var rect = layer.sourceRectAtTime(comp.time, false);
+  var left = rect.left;
+  var width = rect.width;
+  if (doc.boxText) {
+    left = doc.boxTextPos[0];
+    width = doc.boxTextSize[0];
+  }
+  var sx = scale[0] / 100;
+  var sy = scale[1] / 100;
+  var dx = (left + width / 2 - anchor[0]) * sx;
+  var dy = (rect.top + rect.height / 2 - anchor[1]) * sy;
+  var angle = (degrees * Math.PI) / 180;
+  var x = position[0] + dx * Math.cos(angle) - dy * Math.sin(angle);
+  var y = position[1] + dx * Math.sin(angle) + dy * Math.cos(angle);
+  width *= Math.abs(sx);
+  var height = rect.height * Math.abs(sy);
+  lines.push("frameX\t" + (x - width / 2));
+  lines.push("frameY\t" + (y - height / 2));
+  lines.push("frameW\t" + width);
+  lines.push("frameH\t" + height);
+  lines.push("rotation\t" + degrees);
+  lines.push("wrap\t" + (doc.boxText ? 1 : 0));
+  lines.push("artboardW\t" + comp.width);
+  lines.push("artboardH\t" + comp.height);
+  return true;
+}
+
+/* The layers hidden for the picture of the composition, until typeshelfRestore(). */
+var typeshelfHidden = [];
+
+function typeshelfRestore() {
+  for (var i = 0; i < typeshelfHidden.length; i++) {
+    try {
+      typeshelfHidden[i].enabled = true;
+    } catch (e) {
+      /* removed meanwhile */
+    }
+  }
+  typeshelfHidden = [];
+}
+
+/*
+ * Starts writing the current frame without the selected texts. After Effects writes it after
+ * the script returns, so the layers stay hidden: the panel calls typeshelfRestore() once the
+ * file is there. Returns its path, or null (scripts may not be allowed to write files).
+ */
+function typeshelfExport(comp, layers) {
+  var file = new File(Folder.temp.fsName + "/typeshelf-backdrop.png");
+  var path = null;
+  app.beginUndoGroup("Typeshelf");
+  try {
+    if (file.exists) file.remove();
+    for (var i = 0; i < layers.length; i++) {
+      if (!layers[i].enabled) continue;
+      layers[i].enabled = false;
+      typeshelfHidden.push(layers[i]);
+    }
+    comp.saveFrameToPng(comp.time, file);
+    path = file.fsName;
+  } catch (e) {
+    typeshelfRestore();
+  }
+  app.endUndoGroup();
+  return path;
+}
+
 /* "key<TAB>value" lines, values percent-encoded: the text may hold tabs and line breaks. */
 function typeshelfSelection() {
+  // A panel closed in the middle of the last one would have left layers hidden.
+  typeshelfRestore();
   var found = typeshelfSelectedText();
   if (found.error) return "error\t" + found.error;
   var layer = found.layers[0];
@@ -163,8 +242,19 @@ function typeshelfSelection() {
     });
   }
   add("approximate", function () {
-    return typeshelfHasEffects(layer) ? "effects" : "";
+    var approximate = [];
+    if (typeshelfHasEffects(layer)) approximate.push("effects");
+    return approximate.join(",");
   });
+  try {
+    var comp = app.project.activeItem;
+    if (typeshelfPlace(comp, layer, doc, lines)) {
+      var path = typeshelfExport(comp, found.layers);
+      if (path) lines.push("backdrop\t" + encodeURIComponent(path));
+    }
+  } catch (e) {
+    /* without a place, the text is previewed alone */
+  }
   return lines.join("\n");
 }
 

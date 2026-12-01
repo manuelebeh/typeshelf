@@ -17,7 +17,7 @@
     selection: function () {
       return cep.evalScript("typeshelfSelection()").then(function (result) {
         var v = cep.parsePairs(result);
-        return v.error ? { error: v.error } : cep.parseSelection(v);
+        return v.error ? { error: v.error } : cep.withBackdrop(cep.parseSelection(v), v.backdrop);
       });
     },
     applyFont: function (name) {

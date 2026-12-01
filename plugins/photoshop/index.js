@@ -3,7 +3,7 @@
  * document and asks Typeshelf, running on this computer, to activate the missing ones. It also
  * applies a font chosen in Typeshelf to the selected text layers, and sends their text there.
  */
-const { app, action, constants, core } = require("photoshop");
+const { app, action, constants, core, imaging } = require("photoshop");
 const createPanel = require("./panel-core.js");
 
 // Photoshop only allows host names declared in the manifest ("http://localhost"), not IPs.
@@ -155,6 +155,74 @@ function layerStyle(descriptor, globalAngle) {
   return style;
 }
 
+/** `{ left, top, right, bottom }` in pixels from a rectangle of a descriptor. */
+function rectangle(bounds) {
+  const side = (name) => (typeof bounds[name] === "number" ? bounds[name] : bounds[name]._value);
+  return { left: side("left"), top: side("top"), right: side("right"), bottom: side("bottom") };
+}
+
+/** The artboard holding the layer, or the whole canvas. */
+async function artboardOf(doc, layer) {
+  for (let parent = layer.parent; parent; parent = parent.parent) {
+    const descriptor = await describeLayer(doc, parent);
+    if (descriptor.artboardEnabled) return rectangle(descriptor.artboard.artboardRect);
+  }
+  return { left: 0, top: 0, right: doc.width, bottom: doc.height };
+}
+
+/** The box of the text, before rotation, from the top left of its artboard. */
+function frameOf({ bounds, rotation, wrapWidth, height }, artboard, align) {
+  let width = bounds.right - bounds.left;
+  let tall = bounds.bottom - bounds.top;
+  const centre = { x: (bounds.left + bounds.right) / 2, y: (bounds.top + bounds.bottom) / 2 };
+  if (Math.abs(rotation) > 0.1) {
+    // The bounds of a rotated text are those of its slanted box: find the box again.
+    const angle = (rotation * Math.PI) / 180;
+    const [c, s] = [Math.abs(Math.cos(angle)), Math.abs(Math.sin(angle))];
+    width = Math.max(c > s ? (width - height * s) / c : (tall - height * c) / s, height);
+    tall = height;
+  }
+  let x = centre.x - width / 2;
+  if (wrapWidth) {
+    // The bounds are those of the letters: the box they wrap in extends around them.
+    const spare = wrapWidth - width;
+    x -= align === "right" ? spare : align === "center" ? spare / 2 : 0;
+    width = wrapWidth;
+  }
+  return { x: x - artboard.left, y: centre.y - tall / 2 - artboard.top, width, height: tall, rotation, wrap: !!wrapWidth };
+}
+
+/**
+ * A JPEG of the artboard without the selected texts. They are hidden in a history state that is
+ * then thrown away, which leaves the document and its history untouched.
+ */
+async function pictureWithout(doc, layers, artboard) {
+  const [width, height] = [artboard.right - artboard.left, artboard.bottom - artboard.top];
+  const scale = Math.min(1, 1600 / Math.max(width, height));
+  let image = null;
+  await core.executeAsModal(
+    async (context) => {
+      const history = await context.hostControl.suspendHistory({ documentID: doc.id, name: "Typeshelf" });
+      try {
+        for (const layer of layers) layer.visible = false;
+        const { imageData } = await imaging.getPixels({
+          documentID: doc.id,
+          sourceBounds: artboard,
+          targetSize: { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) },
+          colorSpace: "RGB",
+          applyAlpha: true,
+        });
+        image = await imaging.encodeImageData({ imageData, base64: true });
+        imageData.dispose();
+      } finally {
+        await context.hostControl.resumeHistory(history, false);
+      }
+    },
+    { commandName: "Typeshelf" },
+  );
+  return image;
+}
+
 /** What the DOM does not tell about the first style of a text layer. */
 async function textDetails(doc, layer) {
   const descriptor = await describeLayer(doc, layer);
@@ -166,7 +234,10 @@ async function textDetails(doc, layer) {
   const [sx, sy] = [Math.hypot(matrix.xx, matrix.xy) || 1, Math.hypot(matrix.yx, matrix.yy) || 1];
   const resolution = doc.resolution;
   // "implied" values already follow the transformation of the layer.
-  const size = style.impliedFontSize ? pixels(style.impliedFontSize, resolution) : pixels(style.size, resolution) * sy;
+  // A style left at its default has no size of its own: the DOM then tells it.
+  const size = style.impliedFontSize
+    ? pixels(style.impliedFontSize, resolution)
+    : pixels(style.size || layer.textItem.characterStyle.size, resolution) * sy;
   let leading = size * 1.2;
   if (style.autoLeading === false) {
     leading = style.impliedLeading ? pixels(style.impliedLeading, resolution) : pixels(style.leading, resolution) * sy;
@@ -189,7 +260,13 @@ async function textDetails(doc, layer) {
   const effects = layerStyle(descriptor, doc.globalAngle === undefined ? 120 : doc.globalAngle);
   if (effects.other) approximate.push("effects");
 
+  const rotation = (Math.atan2(matrix.xy, matrix.xx) * 180) / Math.PI;
+  const box = (text.textShape || []).find((shape) => shape.char && shape.char._value === "box");
+  const wrapWidth = box && box.bounds ? (pixels(box.bounds.right, resolution) - pixels(box.bounds.left, resolution)) * sx : null;
+  const lines = layer.textItem.contents.split(/\r\n|\r|\n/).length;
+
   return {
+    placement: { bounds: rectangle(descriptor.boundsNoEffects || descriptor.bounds), rotation, wrapWidth, height: leading * lines },
     size,
     leading,
     align: align ? (align.startsWith("justify") ? "justify" : align) : null,
@@ -224,7 +301,17 @@ const host = {
     const item = layers[0].textItem;
     const style = item.characterStyle;
     // A detail Photoshop does not give must not keep the text from being previewed.
-    const details = await textDetails(doc, layers[0]).catch(() => ({}));
+    const { placement, ...details } = await textDetails(doc, layers[0]).catch(() => ({}));
+    const place = {};
+    // Without its place or its picture, the text is still previewed.
+    try {
+      const artboard = await artboardOf(doc, layers[0]);
+      place.frame = frameOf(placement, artboard, details.align);
+      place.artboard = { width: artboard.right - artboard.left, height: artboard.bottom - artboard.top };
+      place.backdrop = { image: await pictureWithout(doc, layers, artboard) };
+    } catch (e) {
+      console.log(`Typeshelf: ${e}`);
+    }
     return {
       text: item.contents,
       font: style.font,
@@ -233,6 +320,7 @@ const host = {
       tracking: style.tracking,
       count: layers.length,
       ...details,
+      ...place,
     };
   },
   /** Sets the font of whole layers, as a single history step. */

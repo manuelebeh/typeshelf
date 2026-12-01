@@ -148,7 +148,90 @@ function typeshelfSelection() {
     if (typeshelfIsMixed(ranges[0])) approximate.push("mixed");
     return approximate.join(",");
   });
+  try {
+    typeshelfPlace(ranges, lines);
+  } catch (e) {
+    /* without a place, the text is previewed alone */
+  }
   return lines.join("\n");
+}
+
+/*
+ * Where the first text stands on its artboard, and a picture of that artboard without the
+ * selected texts. Illustrator's y axis points up, Typeshelf's down.
+ */
+function typeshelfPlace(ranges, lines) {
+  var doc = app.activeDocument;
+  var frame = ranges[0].story.textFrames[0];
+  var bounds = frame.geometricBounds; // left, top, right, bottom
+  var centre = [(bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2];
+  var index = doc.artboards.getActiveArtboardIndex();
+  for (var i = 0; i < doc.artboards.length; i++) {
+    var r = doc.artboards[i].artboardRect;
+    if (centre[0] >= r[0] && centre[0] <= r[2] && centre[1] <= r[1] && centre[1] >= r[3]) {
+      index = i;
+      break;
+    }
+  }
+  var artboard = doc.artboards[index].artboardRect;
+  var width = bounds[2] - bounds[0];
+  var height = bounds[1] - bounds[3];
+  var angle = Math.atan2(frame.matrix.mValueB, frame.matrix.mValueA);
+  if (Math.abs(angle) > 0.001) {
+    // The bounds of a rotated text are those of its slanted box: find the box again.
+    var a = ranges[0].characters[0].characterAttributes;
+    var tall = (a.autoLeading ? a.size * 1.2 : a.leading) * ranges[0].contents.split("\r").length;
+    var c = Math.abs(Math.cos(angle));
+    var s = Math.abs(Math.sin(angle));
+    var long_ = c > s ? (width - tall * s) / c : (height - tall * c) / s;
+    width = Math.max(long_, tall);
+    height = tall;
+  }
+  var size = [artboard[2] - artboard[0], artboard[1] - artboard[3]];
+  lines.push("frameX\t" + (centre[0] - width / 2 - artboard[0]));
+  lines.push("frameY\t" + (artboard[1] - centre[1] - height / 2));
+  lines.push("frameW\t" + width);
+  lines.push("frameH\t" + height);
+  lines.push("rotation\t" + (-angle * 180) / Math.PI);
+  lines.push("wrap\t" + (String(frame.kind).indexOf("AREATEXT") >= 0 ? 1 : 0));
+  lines.push("artboardW\t" + size[0]);
+  lines.push("artboardH\t" + size[1]);
+  var file = typeshelfExport(doc, ranges, index, Math.max(size[0], size[1]));
+  if (file) lines.push("backdrop\t" + encodeURIComponent(file));
+}
+
+/*
+ * Exports the artboard with the selected texts made transparent (hiding them would deselect
+ * them), then puts everything back. Returns the path of the picture, or null.
+ */
+function typeshelfExport(doc, ranges, index, side) {
+  var file = new File(Folder.temp + "/typeshelf-backdrop.png");
+  var saved = doc.saved;
+  var active = doc.artboards.getActiveArtboardIndex();
+  var hidden = [];
+  try {
+    if (file.exists) file.remove();
+    for (var i = 0; i < ranges.length; i++) {
+      var frame = ranges[i].story.textFrames[0];
+      hidden.push({ frame: frame, opacity: frame.opacity });
+      frame.opacity = 0;
+    }
+    doc.artboards.setActiveArtboardIndex(index);
+    var options = new ExportOptionsPNG24();
+    options.artBoardClipping = true;
+    options.antiAliasing = true;
+    options.transparency = false;
+    options.horizontalScale = options.verticalScale = Math.min(100, (1600 / side) * 100);
+    doc.exportFile(file, ExportType.PNG24, options);
+    return file.exists ? file.fsName : null;
+  } catch (e) {
+    return null;
+  } finally {
+    for (var k = hidden.length - 1; k >= 0; k--) hidden[k].frame.opacity = hidden[k].opacity;
+    doc.artboards.setActiveArtboardIndex(active);
+    // Nothing changed: the document is as saved as it was.
+    if (saved) doc.saved = true;
+  }
 }
 
 /* The OpenType settings Typeshelf can show. Each is read on its own: versions differ. */
