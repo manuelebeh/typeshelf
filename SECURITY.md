@@ -34,4 +34,4 @@ Not security flaws: a font that is detected, named or activated wrongly, or a pl
 
 ## How Typeshelf limits the damage
 
-The rules are in [CONTRIBUTING.md](CONTRIBUTING.md#safety-rules). In short: the local API listens on the loopback interface only, checks the `Host` header against DNS rebinding, refuses requests with a web `Origin`, needs a client header that browsers cannot send without a CORS check it always refuses, and caps request size. Downloads only come from Google Fonts over HTTPS, and files removed from the library go to the Trash.
+The rules are in [CONTRIBUTING.md](CONTRIBUTING.md#safety-rules). In short: the local API listens on the loopback interface only, checks the `Host` header against DNS rebinding, refuses requests with a web `Origin`, needs a client header that browsers cannot send without a CORS check it always refuses, and caps request size. Downloads only come from Google Fonts over HTTPS, and updates only from this repository's releases, installed only if they carry a signature made with the project's update key (and the version the release announces), and files removed from the library go to the Trash.

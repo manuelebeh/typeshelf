@@ -296,6 +296,20 @@ const commands: Record<string, (a: any) => unknown> = {
     plugin.state = "absent";
     return plugin;
   },
+  // `?update` offers a newer version; `?update=manual` one that has to be downloaded.
+  update_check: () => {
+    const wanted = new URLSearchParams(location.search).get("update");
+    return wanted === null
+      ? null
+      : { version: "0.2.0", currentVersion: "0.1.0", notes: "Demo", date: Date.now() / 1000, canInstall: wanted !== "manual" };
+  },
+  update_install: async ({ onProgress }: { onProgress: { id: number } }) => {
+    for (let i = 1; i <= 10; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      callbacks.get(onProgress.id)?.({ index: i - 1, message: { done: i * 1_000_000, total: 10_000_000 } });
+    }
+    throw new Error("Demo mode cannot restart");
+  },
   google_catalog: () => ({ fetchedAt: Date.now() / 1000, families: googleFamilies }),
   google_download: async ({ family }: { family: string }) => {
     await new Promise((r) => setTimeout(r, 900));
@@ -553,6 +567,7 @@ const demoDocument = {
         setTimeout(() => callbacks.get(handler)?.({ event, id: 0, payload: demoDocument }), 600);
       }
     }
+    if (cmd === "plugin:app|version") return "0.1.0";
     if (cmd.startsWith("plugin:")) return ++callbackId;
     const handler = commands[cmd];
     if (!handler) throw new Error(`Unknown command in demo mode: ${cmd}`);

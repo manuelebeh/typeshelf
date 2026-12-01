@@ -78,7 +78,7 @@ Typeshelf installs fonts on people's machines and answers requests from other ap
 - The local API for plugins listens on the loopback interface only. Keep its checks: the `Host` header must name the loopback address, a request with a web `Origin` is refused, and activation needs the `X-Typeshelf-Client` header. Do not add CORS headers.
 - Read-only routes stay read-only. A route that changes something must be one a plugin needs, and must be limited in size like the existing ones.
 - Files removed from the library go to the Trash.
-- Downloads come from Google Fonts over HTTPS only. Do not follow addresses found in a response to another host.
+- Downloads come from Google Fonts over HTTPS, and updates from this repository's releases. The app installs an update only when it is signed with the update key whose public half is in `tauri.conf.json`; do not weaken that check. Do not follow addresses found in a response to another host.
 - Nothing about the user's fonts or documents leaves the machine. There is no telemetry.
 - Tests must never touch real user files or the user's real library. Use a temporary directory, as the existing tests do.
 

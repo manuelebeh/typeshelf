@@ -1,9 +1,10 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { getVersion } from "@tauri-apps/api/app";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { COMPARE_COLORS, COMPARE_MAX, compareSvgs, metricsTable, type Compared, type CompareMode } from "./compare";
-import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type FaceDetails, type Instance, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Collection, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type DocumentReport, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
+import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type FaceDetails, type Instance, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Collection, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type DocumentReport, type PluginApiStatus, type PluginInstallState, type Scope, type UpdateInfo, type SmartSet, type Tag } from "./api";
 import {
   categoryLabel,
   classOf,
@@ -291,6 +292,26 @@ const settings = {
   },
   set previewWrap(v: boolean) {
     store("previewWrap", String(v));
+  },
+  get updateCheck() {
+    return stored("updateCheck", "true") !== "false";
+  },
+  set updateCheck(v: boolean) {
+    store("updateCheck", String(v));
+  },
+  /** When the last check ran, in milliseconds since 1970. */
+  get updateCheckedAt(): number {
+    return Number(stored("updateCheckedAt", "0")) || 0;
+  },
+  set updateCheckedAt(v: number) {
+    store("updateCheckedAt", String(v));
+  },
+  /** The version the user chose to skip with "Later". */
+  get updateSkipped() {
+    return stored("updateSkipped", "");
+  },
+  set updateSkipped(v: string) {
+    store("updateSkipped", v);
   },
   get googleCjk() {
     return stored("googleCjk", "false") === "true";
@@ -3253,6 +3274,85 @@ function toast(message: string, error = false, duration = error ? 6000 : 3000) {
   toastTimer = window.setTimeout(() => (el.hidden = true), duration);
 }
 
+// ------------------------------------------------------------------ updates
+
+const RELEASES_URL = "https://github.com/manuelebeh/typeshelf/releases";
+const UPDATE_EVERY_MS = 24 * 60 * 60 * 1000;
+
+/** The newer release found by the last check, if any. */
+let available: UpdateInfo | null = null;
+let updating = false;
+/** What the settings say about the last check. */
+let updateStatus = "";
+
+function renderUpdateStatus() {
+  $("#update-status").textContent = updateStatus;
+}
+
+function renderUpdateBanner(progress?: string) {
+  const banner = $("#update-banner");
+  if (!available) {
+    banner.hidden = true;
+    return;
+  }
+  banner.hidden = false;
+  $("#update-text").textContent = progress ?? t("Typeshelf {version} is available", { version: available.version });
+  const install = $<HTMLButtonElement>("#update-install");
+  install.textContent = available.canInstall ? t("Install and restart") : t("Download");
+  install.disabled = updating;
+  $<HTMLButtonElement>("#update-notes").disabled = updating;
+  $<HTMLButtonElement>("#update-later").disabled = updating;
+}
+
+/** Asks the backend for a newer release. An automatic check stays quiet when it fails or finds nothing. */
+async function checkForUpdate(manual: boolean) {
+  settings.updateCheckedAt = Date.now();
+  if (manual) {
+    updateStatus = t("Checking…");
+    renderUpdateStatus();
+  }
+  try {
+    available = await api.updateCheck();
+  } catch (e) {
+    if (manual) {
+      updateStatus = t("Could not check for updates: {error}", { error: String(e) });
+      renderUpdateStatus();
+    }
+    return;
+  }
+  const current = available?.currentVersion ?? (await getVersion().catch(() => ""));
+  updateStatus = available ? t("Version {version} is available", { version: available.version }) : t("Typeshelf {version} is up to date", { version: current });
+  renderUpdateStatus();
+  // A version skipped with "Later" comes back only when the user asks.
+  renderUpdateBanner();
+  if (!manual && available?.version === settings.updateSkipped) $("#update-banner").hidden = true;
+}
+
+function maybeCheckForUpdate() {
+  if (settings.updateCheck && Date.now() - settings.updateCheckedAt >= UPDATE_EVERY_MS) checkForUpdate(false);
+}
+
+async function installUpdate() {
+  if (!available || updating) return;
+  if (!available.canInstall) {
+    openUrl(`${RELEASES_URL}/tag/v${available.version}`).catch((e) => toast(String(e), true));
+    return;
+  }
+  updating = true;
+  renderUpdateBanner(t("Downloading…"));
+  try {
+    await api.updateInstall(({ done, total }) => {
+      if (total) renderUpdateBanner(t("Downloading… {percent} %", { percent: Math.min(100, Math.floor((done / total) * 100)) }));
+    });
+    // The app restarts as soon as the update is installed.
+    renderUpdateBanner(t("Restarting…"));
+  } catch (e) {
+    updating = false;
+    renderUpdateBanner();
+    toast(t("The update failed: {error}", { error: String(e) }), true);
+  }
+}
+
 // ------------------------------------------------------------------ events
 
 /** What a drag from the list carries: the keys of the families, as JSON. */
@@ -3980,6 +4080,8 @@ function wire() {
     $<HTMLInputElement>("#setting-copy").disabled = shared;
     $("#copy-forced").hidden = !shared;
     $<HTMLInputElement>("#setting-inspector").checked = settings.inspector;
+    $<HTMLInputElement>("#setting-updates").checked = settings.updateCheck;
+    renderUpdateStatus();
     $("#library-path").textContent = state.lib?.root ?? "";
     $<HTMLInputElement>("#setting-google").checked = settings.google;
     $<HTMLInputElement>("#setting-google-cjk").checked = settings.googleCjk;
@@ -4026,6 +4128,21 @@ function wire() {
   $<HTMLInputElement>("#setting-inspector").addEventListener("change", (e) => {
     settings.inspector = (e.target as HTMLInputElement).checked;
     renderDetail();
+  });
+  $<HTMLInputElement>("#setting-updates").addEventListener("change", (e) => {
+    settings.updateCheck = (e.target as HTMLInputElement).checked;
+  });
+  $("#update-check").addEventListener("click", () => {
+    settings.updateSkipped = "";
+    checkForUpdate(true);
+  });
+  $("#update-install").addEventListener("click", installUpdate);
+  $("#update-notes").addEventListener("click", () => {
+    if (available) openUrl(`${RELEASES_URL}/tag/v${available.version}`).catch((e) => toast(String(e), true));
+  });
+  $("#update-later").addEventListener("click", () => {
+    if (available) settings.updateSkipped = available.version;
+    $("#update-banner").hidden = true;
   });
   $<HTMLInputElement>("#setting-google").addEventListener("change", (e) => {
     settings.google = (e.target as HTMLInputElement).checked;
@@ -4139,6 +4256,8 @@ async function start() {
   await reload();
   loadSystemFonts();
   configurePlugins();
+  // Not right at the start: the library and the plugins come first.
+  window.setTimeout(maybeCheckForUpdate, 10_000);
   // Plugins come and go with their application: the button follows.
   refreshDesignApps();
   window.setInterval(() => document.visibilityState === "visible" && refreshDesignApps(), 2000);

@@ -40,6 +40,7 @@ Typeshelf follows the light or dark appearance you pick in Settings.
 - **Color tags**: manual ones (drag a family onto the tag, right-click, or "＋ Tag" in the details) and smart ones that fill themselves from rules (family, style, designer, foundry, classification, weight, width, OpenType feature, glyph count, italic, monospace, variable, favorite, active, date added), combined with "all" or "at least one". All the fonts of a tag can be activated at once.
 - **Notes**: write a note under the name of a family in the details; the search looks into it too. It is kept in the library by family name, so it survives a new version or removing and importing the font again. A library with notes opens read-only in an earlier version of Typeshelf.
 - **Languages**: English and French. Typeshelf follows the system language, or the one chosen in Settings › General.
+- **Updates**: at most once a day, Typeshelf asks GitHub whether a newer release exists and offers “Install and restart” in a banner. Each update is signed, and the app only installs one signed with the project's update key. Nothing about your fonts or documents is sent. Turn it off, or check by hand, in Settings › General. Only the AppImage, macOS and Windows can replace themselves: a `.deb` or `.rpm` shows a link to the release instead.
 
 ## Install
 
@@ -56,6 +57,8 @@ The builds are not signed yet, so each system asks to confirm the first launch:
 - **macOS**: open Typeshelf once, then **System Settings › Privacy & Security › Open Anyway**. Or, after moving it to Applications: `xattr -dr com.apple.quarantine /Applications/Typeshelf.app`.
 - **Windows**: in the SmartScreen dialog, **More info › Run anyway**.
 - **Linux**: make the AppImage executable (`chmod +x`), or install the `.deb` or `.rpm` package.
+
+Once installed, Typeshelf updates itself (see Updates above). A copy installed before that existed, such as v0.1.0, has to be replaced by hand once.
 
 ## Development
 
@@ -75,6 +78,8 @@ npm run tauri build
 ```
 
 A tag such as `v0.1.0` builds every system on GitHub Actions and leaves a draft release (`.github/workflows/release.yml`). The tag must match the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`.
+
+The workflow signs what it can sign, according to the secrets of its `release` environment (listed at the top of the file): macOS with a Developer ID certificate, Windows through SignPath ([.signpath](.signpath/README.md)), and every installer for automatic updates. For the updates, generate a key once with `npx tauri signer generate -w typeshelf.key`, put its public half in `plugins.updater.pubkey` of `src-tauri/tauri.conf.json`, and keep the private half safe: without it, no installed copy can update again. A local `npm run tauri build` needs none of this; add `--config src-tauri/tauri.updater.conf.json` and the key in `TAURI_SIGNING_PRIVATE_KEY` to produce the update files. Once the draft release is published, `latest.json` makes the app offer it.
 
 ## Tests
 
@@ -116,6 +121,17 @@ Everything lives in the app's data folder (`~/Library/Application Support/dev.ty
 - `google-fonts.json`: the cached Google Fonts catalog.
 
 The library of an earlier version is moved into the default package on first launch. The old database is kept as `library.sqlite.migrated`.
+
+## Code signing policy
+
+Windows releases are signed through [SignPath](https://signpath.io), with a certificate from the [SignPath Foundation](https://signpath.org), which offers it free to open-source projects. Until the Foundation accepts Typeshelf, the Windows build stays unsigned. When it does, the credit line is: *Free code signing provided by SignPath.io, certificate by SignPath Foundation.*
+
+- **Where it is built**: only the release workflow ([release.yml](.github/workflows/release.yml)) on GitHub Actions, from a version tag. SignPath checks that the file it signs comes from that workflow in this repository.
+- **Who decides**: Typeshelf has one maintainer, [manuelebeh](https://github.com/manuelebeh), who writes, reviews and approves what gets signed. Other contributors' changes reach a release only by being merged by the maintainer.
+- **What it signs**: the Windows executable and its installers, nothing else.
+- **Privacy**: signing sends the build to SignPath, not any data about its users. Typeshelf itself has no telemetry; its only network requests are to Google Fonts (if you use it) and to GitHub to look for updates.
+
+macOS builds are signed ad hoc until a Developer ID certificate is configured in the workflow, and Linux builds are not signed. Every update is also signed with the project's own update key, whatever the system: this is what the app checks before it installs one.
 
 ## Contributing
 

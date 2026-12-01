@@ -11,6 +11,14 @@
     "dialog:allow-ask",
     "dialog:allow-save",
     "opener:allow-reveal-item-in-dir",
-    "core:window:allow-start-dragging"
+    "core:window:allow-start-dragging",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        {
+          "url": "https://github.com/manuelebeh/typeshelf/releases*"
+        }
+      ]
+    }
   ]
 }

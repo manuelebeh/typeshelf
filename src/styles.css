@@ -603,6 +603,25 @@ body.resizing { cursor: col-resize; user-select: none; }
   white-space: pre-line;
   box-shadow: var(--shadow);
 }
+.update-banner {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 29;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(560px, 70vw);
+  padding: 8px 10px 8px 16px;
+  background: var(--field);
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+.update-banner[hidden] { display: none; }
+.update-banner span { margin-right: 4px; }
+.update-banner button:disabled { opacity: 0.6; }
 .toast.error { background: var(--danger); border-color: transparent; color: #fff; }
 
 .drop-overlay {

@@ -1,4 +1,20 @@
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
+
+/** A newer release, as the backend found it. */
+export interface UpdateInfo {
+  version: string;
+  currentVersion: string;
+  notes: string | null;
+  /** Seconds since 1970. */
+  date: number | null;
+  /** False when this copy cannot replace itself (a .deb or .rpm): the interface links to the release. */
+  canInstall: boolean;
+}
+
+export interface UpdateProgress {
+  done: number;
+  total: number | null;
+}
 
 export type Scope = "none" | "temporary" | "persistent";
 
@@ -365,6 +381,13 @@ export const api = {
   bridgeApply: (client: string, psName: string) => invoke<number>("bridge_apply", { client, psName }),
   bridgeRequestSelection: (client: string) => invoke<number>("bridge_request_selection", { client }),
   languageSupport: (id: string, samples: string[]) => invoke<boolean[]>("language_support", { id, samples }),
+  updateCheck: () => invoke<UpdateInfo | null>("update_check"),
+  /** Downloads and installs the update found by the last check, then restarts the app. */
+  updateInstall: (onProgress: (progress: UpdateProgress) => void) => {
+    const channel = new Channel<UpdateProgress>();
+    channel.onmessage = onProgress;
+    return invoke<void>("update_install", { onProgress: channel });
+  },
 };
 
 /** URL served by the Rust `tsdesign` protocol for the picture of an artboard. */
