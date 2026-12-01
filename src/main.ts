@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { COMPARE_COLORS, COMPARE_MAX, compareSvgs, metricsTable, type Compared, type CompareMode } from "./compare";
 import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type FaceDetails, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type DocumentReport, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
 import {
   categoryLabel,
@@ -181,6 +182,8 @@ const state = {
   /** Files ticked for the Trash. */
   insightsSelected: new Set<string>(),
   insightsLimit: 100,
+  /** The comparison of styles that replaces the list while it is open. */
+  compare: null as { items: { family: string; face: string }[]; mode: CompareMode } | null,
   /** "Preview in your design": the text selected in an application, shown in every family. */
   design: null as { client: string; selection: DesignSelection } | null,
 };
@@ -1122,6 +1125,7 @@ async function showOpenedLibrary() {
   state.sidebar = "all";
   state.selected = null;
   state.picked = new Set();
+  state.compare = null;
   state.faceId = null;
   state.insights = null;
   state.insightsSelected.clear();
@@ -1475,7 +1479,17 @@ function renderList() {
 function drawList() {
   $(".list-pane").classList.toggle("is-insights", isInsights());
   $("#family-list").classList.toggle("insights", isInsights());
+  if (state.compare) {
+    // A style that is gone (the library changed) leaves the comparison, which closes below two.
+    state.compare.items = state.compare.items.filter((item) => faceById(item.face));
+    if (state.compare.items.length < 2) state.compare = null;
+  }
+  $("#family-list").classList.toggle("compare", !!state.compare);
   renderDesignBar();
+  if (state.compare) {
+    familyList.stop();
+    return renderCompare();
+  }
   if (isInsights() || isGoogle()) familyList.stop();
   if (isInsights()) return renderInsights();
   renderFilterBar();
@@ -1964,6 +1978,7 @@ function chips(fam: Family): string {
 function refreshPreviews() {
   const list = $("#family-list");
   list.style.setProperty("--preview-size", `${state.previewSize}px`);
+  if (state.compare) renderCompare();
   if (familyList.active) familyList.redraw();
   else
     list.querySelectorAll<HTMLElement>("[data-gfamily] .preview, [data-gfamily] .t-preview").forEach((el) => {
@@ -1973,9 +1988,112 @@ function refreshPreviews() {
   if (state.selected?.startsWith("g:") || state.tab === "styles" || state.tab === "features" || state.tab === "axes") renderDetail();
 }
 
+// ------------------------------------------------------------------ comparing styles
+
+function faceById(id: string): { face: Face; family: Family } | null {
+  for (const family of state.families) {
+    const face = family.faces.find((f) => f.id === id);
+    if (face) return { face, family };
+  }
+  return null;
+}
+
+function openCompare(families: Family[]) {
+  if (families.length < 2) return;
+  const chosen = families.slice(0, COMPARE_MAX);
+  if (families.length > chosen.length) toast(t("Only the first {n} families are compared.", { n: COMPARE_MAX }));
+  state.compare = {
+    items: chosen.map((fam) => ({ family: fam.key, face: (fam.key === state.selected ? currentFace(fam) : fam.rep).id })),
+    mode: state.compare?.mode ?? "side",
+  };
+  render();
+  void loadCompareMetrics();
+}
+
+function closeCompare() {
+  state.compare = null;
+  render();
+}
+
+/** The measures come with the details of a style: read the files of those not read yet. */
+async function loadCompareMetrics() {
+  const missing = (state.compare?.items ?? []).flatMap((item) => {
+    const face = faceById(item.face)?.face;
+    return face?.available && !state.details.has(face.id) ? [face] : [];
+  });
+  if (!missing.length) return;
+  await Promise.all(
+    missing.map(async (face) => {
+      try {
+        state.details.set(face.id, await api.faceDetails(fileId(face)));
+      } catch {
+        /* the guides of this style are left out */
+      }
+    }),
+  );
+  if (state.compare) renderCompare();
+}
+
+function renderCompare() {
+  const compare = state.compare!;
+  $("#filter-bar").hidden = true;
+  const rows = compare.items.flatMap((item, i) => {
+    const found = faceById(item.face);
+    return found ? [{ i, ...found }] : [];
+  });
+  $("#list-title").textContent = t("Compare");
+  $("#list-subtitle").textContent = tn(rows.length, "{n} style", "{n} styles");
+  const compared: Compared[] = rows.map(({ i, face }) => ({
+    css: cssFont(face),
+    metrics: state.details.get(face.id)?.metrics ?? null,
+    color: COMPARE_COLORS[i],
+  }));
+  const pictures = compareSvgs(compared, state.previewText || "Hamburgefonstiv", Math.max(48, state.previewSize), compare.mode);
+  const legend = ({ i, face, family }: (typeof rows)[number]) => `<div class="compare-legend">
+      <span class="compare-dot" style="background:${COMPARE_COLORS[i]}"></span><strong>${esc(family.name)}</strong>
+      ${
+        family.faces.length > 1
+          ? `<select data-compare-face="${i}" aria-label="${esc(t("Style"))}">${family.faces
+              .map((f) => `<option value="${esc(f.id)}"${f.id === face.id ? " selected" : ""}>${esc(f.style)}</option>`)
+              .join("")}</select>`
+          : `<span class="muted">${esc(face.style)}</span>`
+      }
+    </div>`;
+  const mode = (name: CompareMode, label: string) => `<button type="button" data-compare-mode="${name}" class="${compare.mode === name ? "on" : ""}">${label}</button>`;
+  $("#family-list").innerHTML = `
+    <div class="compare-bar">
+      <div class="segmented">${mode("side", t("Side by side"))}${mode("overlay", t("Overlaid"))}</div>
+      <span class="spacer"></span>
+      <button type="button" data-compare="close">${t("Close the comparison")}</button>
+    </div>
+    ${
+      compare.mode === "overlay"
+        ? `<div class="compare-legends">${rows.map(legend).join("")}</div><div class="compare-stage">${pictures[0]}</div>`
+        : rows.map((row, k) => `<section class="compare-item">${legend(row)}<div class="compare-stage">${pictures[k]}</div></section>`).join("")
+    }
+    ${metricsTable(rows.map(({ i, face, family }) => ({ name: `${family.name} ${face.style}`, color: COMPARE_COLORS[i], metrics: state.details.get(face.id)?.metrics ?? null })))}`;
+}
+
+function compareClick(target: HTMLElement) {
+  const mode = target.closest<HTMLElement>("[data-compare-mode]")?.dataset.compareMode;
+  if (mode && state.compare) {
+    state.compare.mode = mode === "overlay" ? "overlay" : "side";
+    return renderCompare();
+  }
+  if (target.closest('[data-compare="close"]')) closeCompare();
+}
+
+function compareChange(target: HTMLElement) {
+  const select = target.closest<HTMLSelectElement>("[data-compare-face]");
+  if (!select || !state.compare) return;
+  state.compare.items[+select.dataset.compareFace!].face = select.value;
+  renderCompare();
+  void loadCompareMetrics();
+}
+
 // ------------------------------------------------------------------ design applications
 
-const designActive = () => !!state.design && !isGoogle() && !isInsights();
+const designActive = () => !!state.design && !isGoogle() && !isInsights() && !state.compare;
 
 /** The face of the font used in the document and the card colour, read once per rendering. */
 let designContext: { reference: Face | null; card: string } = { reference: null, card: "" };
@@ -2352,6 +2470,7 @@ function renderGroupDetail(pane: HTMLElement, families: Family[]) {
         <button class="star${starred ? " on" : ""}" data-action="star" title="${esc(starred ? t("Remove from favorites") : t("Add to favorites"))}">${starred ? "★" : "☆"}</button>
       </div>
       <div class="detail-tags"><button class="chip-add" data-action="tags">＋ ${t("Tag")}</button></div>
+      <button type="button" class="primary group-compare" data-action="compare">${t("Compare")}</button>
     </header>
     <div class="detail-body group-list">${families
       .map(
@@ -2364,7 +2483,7 @@ function renderDetail() {
   const pane = $("#detail");
   pane.classList.remove("missing");
   $("#inspector-button").classList.toggle("on", settings.inspector);
-  if (isInsights()) {
+  if (isInsights() || state.compare) {
     pane.hidden = true;
     pane.innerHTML = "";
     return;
@@ -2765,6 +2884,7 @@ function familyMenu(families: Family[]): (MenuItem | "-")[] {
   const first = families[0];
   const names = families.map((f) => f.name);
   const items: (MenuItem | "-")[] = [];
+  if (families.length > 1) items.push({ label: t("Compare"), action: () => openCompare(families) }, "-");
   const starred = families.every((f) => f.starred);
   if (families.some((f) => !f.system && f.paths.length)) {
     items.push(
@@ -3008,6 +3128,7 @@ function wire() {
     if (nav) {
       state.sidebar = nav.dataset.nav!;
       state.picked = new Set();
+      state.compare = null;
       if (isInsights()) {
         state.insightsView = "overview";
         state.insightsSelected.clear();
@@ -3058,6 +3179,7 @@ function wire() {
 
   const list = $("#family-list");
   list.addEventListener("change", (e) => {
+    if (state.compare) return compareChange(e.target as HTMLElement);
     const box = e.target as HTMLInputElement;
     if (!box.dataset.path) return;
     box.checked ? state.insightsSelected.add(box.dataset.path) : state.insightsSelected.delete(box.dataset.path);
@@ -3068,6 +3190,7 @@ function wire() {
   list.addEventListener("click", (e) => {
     const target = e.target as HTMLElement;
     if (isInsights()) return insightsClick(target);
+    if (state.compare) return compareClick(target);
     if (target.closest('[data-action="import"]')) return void importDialog();
     const filter = target.closest<HTMLElement>("[data-filter]");
     if (filter) return applyFilter(filter.dataset.filter!, filter.dataset.value ?? "");
@@ -3151,7 +3274,7 @@ function wire() {
     }
   });
   list.addEventListener("keydown", (e) => {
-    if (isInsights()) return;
+    if (isInsights() || state.compare) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a" && !isGoogle()) {
       e.preventDefault();
       const all = visibleFamilies();
@@ -3305,6 +3428,8 @@ function wire() {
         return selectFamily(null);
       case "tags":
         return menuBelow(actionEl, tagItems(targetsOf(fam)));
+      case "compare":
+        return openCompare(pickedFamilies());
       case "reveal":
         return void revealItemInDir(actionEl.dataset.path!).catch((err) => toast(String(err), true));
       case "copy-char":
@@ -3565,6 +3690,7 @@ function wire() {
     if (e.key === "Escape") {
       const typing = (e.target as HTMLElement).closest("input, select, textarea, [contenteditable], dialog");
       if (!$("#menu").hidden) hideMenu();
+      else if (!typing && state.compare) closeCompare();
       else if (!typing && state.picked.size) selectFamily(state.selected);
       else if (!typing && designActive()) closeDesign();
       else if (!typing && state.selected) selectFamily(null);
