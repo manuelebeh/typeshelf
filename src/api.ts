@@ -231,6 +231,11 @@ export interface DesignSelection {
   shadow: { color: string; x: number; y: number; blur: number } | null;
   /** What the preview cannot reproduce. */
   approximate: ("warp" | "effects" | "path" | "mixed")[];
+  /** The box of the text, from the top left of its artboard, in the unit of `size`; with `artboard`. */
+  frame: { x: number; y: number; width: number; height: number; rotation: number; wrap: boolean } | null;
+  artboard: { width: number; height: number } | null;
+  /** A picture of the artboard without the selected text, see `backdropURL`. */
+  backdrop: { id: number } | null;
   count: number;
 }
 
@@ -292,6 +297,9 @@ export const api = {
   bridgeRequestSelection: (client: string) => invoke<number>("bridge_request_selection", { client }),
   languageSupport: (id: string, samples: string[]) => invoke<boolean[]>("language_support", { id, samples }),
 };
+
+/** URL served by the Rust `tsdesign` protocol for the picture of an artboard. */
+export const backdropURL = (id: number) => convertFileSrc(String(id), "tsdesign");
 
 /** URL served by the Rust `tsfont` protocol for one face of the open library or of the system. */
 export const fontURL = (libraryId: string, faceId: string) => convertFileSrc(`${libraryId}~${faceId}`, "tsfont");

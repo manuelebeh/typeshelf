@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, type BridgeResult, type DesignSelection, type Face, type FaceDetails, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Insights, type Library, type LibraryInfo, type PluginActivity, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
+import { backdropURL, api, type BridgeResult, type DesignSelection, type Face, type FaceDetails, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Insights, type Library, type LibraryInfo, type PluginActivity, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
 import {
   categoryLabel,
   classOf,
@@ -36,7 +36,7 @@ import {
   type Query,
   type Range,
 } from "./filters";
-import { closestFace, oneLine, designCSS, designLines, MAX_LINES } from "./design";
+import { closestFace, oneLine, designCSS, designLines, frameMode, frameModes, MAX_LINES, type FrameMode } from "./design";
 import { hydrateIcons, icon } from "./icons";
 import { dateLocale, N_, setLanguage, t, tn, translateStatic, type Language } from "./i18n";
 import { timed } from "./perf";
@@ -1880,11 +1880,18 @@ const cardFace = (fam: Family) => (designActive() ? matchingFace(fam) : fam.rep)
 
 const previewTextOf = (fallback: string) => (designActive() ? oneLine(state.design!.selection.text) : state.previewText || fallback);
 
+const designFrameMode = () => frameMode(state.design!.selection, stored("designFrame", "artboard"));
+
 /** The preview of a card, which keeps the lines of the selected text. */
 function cardPreview(fam: Family): string {
   const attrs = previewAttrs(cardFace(fam));
   if (!designActive()) return `<div class="preview" ${attrs}>${esc(state.previewText || fam.name)}</div>`;
-  const lines = designLines(state.design!.selection.text);
+  const { selection } = state.design!;
+  const lines = designLines(selection.text);
+  if (designFrameMode() !== "text") {
+    const run = `<span class="design-run">${esc(lines.join("\n"))}</span>`;
+    return `<div class="preview" ${attrs}><div class="design-stage"><div class="design-art"></div><div class="design-box">${run}</div></div></div>`;
+  }
   const text = esc(lines.slice(0, MAX_LINES).join("\n"));
   return `<div class="preview${lines.length > MAX_LINES ? " more" : ""}" ${attrs}><span class="design-run">${text}</span></div>`;
 }
@@ -1926,7 +1933,13 @@ function renderDesignBar() {
   }
   updateDesignContext();
   const { client, selection } = state.design!;
-  sheet.textContent = designCSS(selection, designContext.card);
+  const mode = designFrameMode();
+  const backdrop = selection.backdrop ? backdropURL(selection.backdrop.id) : null;
+  sheet.textContent = designCSS(selection, designContext.card, mode, backdrop);
+  const frameLabels: Record<FrameMode, string> = { artboard: t("Artboard"), area: t("Area"), text: t("Text only") };
+  const frames = frameModes(selection)
+    .map((m) => `<button type="button" data-design="${m}" aria-pressed="${m === mode}"${m === mode ? ` class="on"` : ""}>${esc(frameLabels[m])}</button>`)
+    .join("");
   const approximations: Record<DesignSelection["approximate"][number], string> = {
     warp: t("warped text"),
     effects: t("layer effects"),
@@ -1942,6 +1955,7 @@ function renderDesignBar() {
     <span class="design-text">“${esc(oneLine(selection.text))}”</span>
     <span class="muted">${esc(style)}</span>
     ${approximate ? `<span class="muted">${esc(t("Approximate: {what}", { what: approximate }))}</span>` : ""}
+    ${frames ? `<span class="segmented">${frames}</span>` : ""}
     <button type="button" data-design="refresh">${esc(t("Refresh"))}</button>
     <button type="button" class="primary" data-design="apply"${applicable ? "" : " disabled"}>${esc(t("Apply"))}</button>
     <button type="button" data-design="close">${esc(t("Close"))}</button>`;
@@ -2934,6 +2948,10 @@ function wire() {
     if (action === "close") closeDesign();
     else if (action === "refresh") requestSelection(state.design!.client);
     else if (action === "apply" && state.selected) applyToDesign(state.selected);
+    else if (action === "artboard" || action === "area" || action === "text") {
+      store("designFrame", action);
+      renderList();
+    }
   });
 
   $("#import-button").addEventListener("click", (e) =>
