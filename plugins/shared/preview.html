@@ -32,7 +32,16 @@
           documentFonts: async () => ({ name: "Affiche.psd", fonts: doc.map((name) => ({ name, installed: installed.has(name) })) }),
           onDocumentChange() {},
           applyFont: async () => ({ count: 1 }),
-          selection: async () => ({ text: "Summer Sounds", font: "Helvetica", size: 72, color: "#1b2a8a", tracking: 0, count: 1 }),
+          selection: async () => ({
+            text: "Summer Sounds",
+            font: "Helvetica",
+            size: 72,
+            color: "#1b2a8a",
+            tracking: 0,
+            leading: 86,
+            align: "center",
+            count: 1,
+          }),
         },
         document.getElementById("app"),
       );

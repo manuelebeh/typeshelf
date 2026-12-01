@@ -116,7 +116,75 @@ function typeshelfSelection() {
   add("color", function (a) {
     return typeshelfHex(a.fillColor);
   });
+  add("leading", function (a) {
+    return a.autoLeading ? a.size * 1.2 : a.leading;
+  });
+  add("scaleX", function (a) {
+    return a.horizontalScale / 100;
+  });
+  add("scaleY", function (a) {
+    return a.verticalScale / 100;
+  });
+  add("case", function (a) {
+    var caps = String(a.capitalization).split(".").pop();
+    return { ALLCAPS: "upper", SMALLCAPS: "smallCaps", ALLSMALLCAPS: "allSmallCaps" }[caps] || "";
+  });
+  add("features", typeshelfFeatures);
+  // Illustrator centres strokes on the outline: half of one shows beyond the letters.
+  add("strokeColor", function (a) {
+    return a.strokeWeight > 0 ? typeshelfHex(a.strokeColor) : "";
+  });
+  add("strokeWidth", function (a) {
+    return a.strokeWeight / 2;
+  });
+  add("align", function () {
+    var justification = String(ranges[0].paragraphs[0].paragraphAttributes.justification).split(".").pop();
+    if (justification.indexOf("FULLJUSTIFY") === 0) return "justify";
+    return { LEFT: "left", CENTER: "center", RIGHT: "right" }[justification] || "";
+  });
+  add("approximate", function () {
+    var approximate = [];
+    if (String(ranges[0].story.textFrames[0].kind).indexOf("PATHTEXT") >= 0) approximate.push("path");
+    if (typeshelfIsMixed(ranges[0])) approximate.push("mixed");
+    return approximate.join(",");
+  });
   return lines.join("\n");
+}
+
+/* The OpenType settings Typeshelf can show. Each is read on its own: versions differ. */
+function typeshelfFeatures(a) {
+  var features = [];
+  function when(read, feature) {
+    try {
+      if (read()) features.push(feature);
+    } catch (e) {
+      /* not in this version */
+    }
+  }
+  var figures = "";
+  try {
+    figures = String(a.figureStyle).split(".").pop();
+  } catch (e) {
+    /* unknown */
+  }
+  when(function () { return a.ligature === false; }, "liga 0");
+  when(function () { return a.discretionaryLigature; }, "dlig");
+  when(function () { return a.fractions; }, "frac");
+  when(function () { return a.stylisticAlternates; }, "salt");
+  when(function () { return figures.indexOf("OLDSTYLE") >= 0; }, "onum");
+  when(function () { return figures.indexOf("TABULAR") === 0; }, "tnum");
+  return features.join(",");
+}
+
+/* Whether the range changes font or size; only the first characters are compared. */
+function typeshelfIsMixed(range) {
+  var characters = range.characters;
+  var first = characters[0].characterAttributes;
+  for (var i = 1; i < characters.length && i < 200; i++) {
+    var a = characters[i].characterAttributes;
+    if (a.textFont.name !== first.textFont.name || a.size !== first.size) return true;
+  }
+  return false;
 }
 
 /* False when the first letter of the range did not get the font. */

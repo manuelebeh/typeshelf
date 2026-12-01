@@ -98,5 +98,38 @@
     return out;
   }
 
-  root.TypeshelfCep = { applySkin: applySkin, client: client, evalScript: evalScript, parseFonts: parseFonts, parsePairs: parsePairs };
+  /** The pairs of typeshelfSelection(), as the selection Typeshelf expects. */
+  function parseSelection(v) {
+    function number(key) {
+      return v[key] ? Number(v[key]) : null;
+    }
+    function list(key) {
+      return v[key] ? v[key].split(",") : [];
+    }
+    return {
+      text: v.text,
+      font: v.font || null,
+      size: number("size"),
+      color: v.color || null,
+      tracking: number("tracking"),
+      leading: number("leading"),
+      align: v.align || null,
+      case: v["case"] || null,
+      features: list("features"),
+      scaleX: number("scaleX"),
+      scaleY: number("scaleY"),
+      stroke: v.strokeColor ? { color: v.strokeColor, width: Number(v.strokeWidth) } : null,
+      approximate: list("approximate"),
+      count: Number(v.count),
+    };
+  }
+
+  root.TypeshelfCep = {
+    applySkin: applySkin,
+    client: client,
+    evalScript: evalScript,
+    parseFonts: parseFonts,
+    parsePairs: parsePairs,
+    parseSelection: parseSelection,
+  };
 })(window);

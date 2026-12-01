@@ -97,6 +97,113 @@ function hexColor(color) {
   }
 }
 
+/** The whole description of a layer, as Photoshop's actions give it. */
+async function describeLayer(doc, layer) {
+  const [descriptor] = await action.batchPlay(
+    [{ _obj: "get", _target: [{ _ref: "layer", _id: layer.id }, { _ref: "document", _id: doc.id }] }],
+    {},
+  );
+  return descriptor;
+}
+
+/** A length of a text descriptor in pixels: points depend on the resolution of the document. */
+function pixels(length, resolution) {
+  if (typeof length === "number") return (length * resolution) / 72;
+  if (!length) return null;
+  return length._unit === "pixelsUnit" ? length._value : (length._value * resolution) / 72;
+}
+
+function colorHex(color) {
+  if (!color) return null;
+  const parts = [color.red, color.grain !== undefined ? color.grain : color.green, color.blue];
+  if (parts.some((v) => typeof v !== "number")) return null;
+  return "#" + parts.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
+}
+
+const EFFECTS = ["dropShadow", "frameFX", "solidFill", "innerShadow", "outerGlow", "innerGlow", "bevelEmboss", "chromeFX", "gradientFill", "patternFill"];
+
+/** The stroke, drop shadow and colour overlay of a layer; the other effects cannot be shown. */
+function layerStyle(descriptor, globalAngle) {
+  const style = {};
+  const effects = descriptor.layerEffects;
+  if (!effects || descriptor.layerFXVisible === false) return style;
+  let other = false;
+  for (const name of EFFECTS) {
+    const all = [].concat(effects[`${name}Multi`] || effects[name] || []).filter((e) => e.enabled);
+    if (!all.length) continue;
+    const effect = all[0];
+    const color = colorHex(effect.color);
+    if (all.length > 1) other = true;
+    if (name === "frameFX" && color) {
+      const position = (effect.style && effect.style._value) || "outsetFrame";
+      const width = effect.size && effect.size._value;
+      if (position === "insetFrame") other = true;
+      else style.stroke = { color, width: position === "centeredFrame" ? width / 2 : width };
+    } else if (name === "dropShadow" && color) {
+      const degrees = effect.useGlobalAngle ? globalAngle : effect.localLightingAngle._value;
+      const angle = (degrees * Math.PI) / 180;
+      const distance = effect.distance._value;
+      // The angle points at the light: the shadow falls the other way, and y grows downwards.
+      style.shadow = { color, x: -Math.cos(angle) * distance, y: Math.sin(angle) * distance, blur: effect.blur._value };
+    } else if (name === "solidFill" && color) {
+      style.color = color;
+    } else {
+      other = true;
+    }
+  }
+  if (other) style.other = true;
+  return style;
+}
+
+/** What the DOM does not tell about the first style of a text layer. */
+async function textDetails(doc, layer) {
+  const descriptor = await describeLayer(doc, layer);
+  const text = descriptor.textKey;
+  const ranges = text.textStyleRange || [];
+  const style = ranges[0].textStyle;
+  const paragraph = (text.paragraphStyleRange || [])[0];
+  const matrix = text.transform || { xx: 1, xy: 0, yx: 0, yy: 1 };
+  const [sx, sy] = [Math.hypot(matrix.xx, matrix.xy) || 1, Math.hypot(matrix.yx, matrix.yy) || 1];
+  const resolution = doc.resolution;
+  // "implied" values already follow the transformation of the layer.
+  const size = style.impliedFontSize ? pixels(style.impliedFontSize, resolution) : pixels(style.size, resolution) * sy;
+  let leading = size * 1.2;
+  if (style.autoLeading === false) {
+    leading = style.impliedLeading ? pixels(style.impliedLeading, resolution) : pixels(style.leading, resolution) * sy;
+  }
+  const align = paragraph && paragraph.paragraphStyle.align && paragraph.paragraphStyle.align._value;
+  const caps = style.fontCaps && style.fontCaps._value;
+  const features = [];
+  if (style.ligature === false) features.push("liga 0");
+  if (style.altligature) features.push("dlig");
+  if (style.oldStyle) features.push("onum");
+  if (style.fractions) features.push("frac");
+  if (style.stylisticAlternates) features.push("salt");
+
+  const approximate = [];
+  const warp = text.warp && text.warp.warpStyle && text.warp.warpStyle._value;
+  if (warp && warp !== "warpNone") approximate.push("warp");
+  if ((text.textShape || []).some((shape) => shape.char && shape.char._value === "onACurve")) approximate.push("path");
+  const look = (r) => JSON.stringify([r.textStyle.fontPostScriptName, r.textStyle.size, r.textStyle.color]);
+  if (ranges.some((r) => look(r) !== look(ranges[0]))) approximate.push("mixed");
+  const effects = layerStyle(descriptor, doc.globalAngle === undefined ? 120 : doc.globalAngle);
+  if (effects.other) approximate.push("effects");
+
+  return {
+    size,
+    leading,
+    align: align ? (align.startsWith("justify") ? "justify" : align) : null,
+    case: caps === "allCaps" ? "upper" : caps === "smallCaps" ? "smallCaps" : null,
+    features,
+    scaleX: (((style.horizontalScale || 100) / 100) * sx) / sy,
+    scaleY: (style.verticalScale || 100) / 100,
+    stroke: effects.stroke || null,
+    shadow: effects.shadow || null,
+    ...(effects.color ? { color: effects.color } : {}),
+    approximate,
+  };
+}
+
 const host = {
   name: "Photoshop",
   call,
@@ -112,10 +219,12 @@ const host = {
     };
   },
   async selection() {
-    const { error, layers } = selectedText();
+    const { error, doc, layers } = selectedText();
     if (error) return { error };
     const item = layers[0].textItem;
     const style = item.characterStyle;
+    // A detail Photoshop does not give must not keep the text from being previewed.
+    const details = await textDetails(doc, layers[0]).catch(() => ({}));
     return {
       text: item.contents,
       font: style.font,
@@ -123,6 +232,7 @@ const host = {
       color: hexColor(style.color),
       tracking: style.tracking,
       count: layers.length,
+      ...details,
     };
   },
   /** Sets the font of whole layers, as a single history step. */

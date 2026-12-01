@@ -228,27 +228,92 @@ function selectedText() {
   return layers.length ? { document: document, layers: layers } : { error: "no_selection" };
 }
 
+/** "#rrggbb" from Sketch's "#rrggbbaa". */
+function hex(color) {
+  return color ? String(color).slice(0, 7) : null;
+}
+
+function enabled(items) {
+  return (items || []).filter(function (item) {
+    return item.enabled !== false;
+  });
+}
+
+// Core Text names features by (type, selector); these are the ones Typeshelf can show.
+var FEATURES = { "37:1": "smcp", "38:1": "c2sc", "21:0": "onum", "21:1": "lnum", "6:0": "tnum", "6:1": "pnum", "1:3": "liga 0", "1:4": "dlig" };
+
+function fontFeatures(font) {
+  var settings = font.fontDescriptor().fontAttributes().objectForKey("NSCTFontFeatureSettingsAttribute");
+  var features = [];
+  for (var i = 0; settings && i < settings.count(); i++) {
+    var setting = settings.objectAtIndex(i);
+    var tag = setting.objectForKey("CTFeatureOpenTypeTag");
+    if (tag) {
+      var value = setting.objectForKey("CTFeatureOpenTypeValue");
+      features.push(String(tag) + (value !== null && Number(value) === 0 ? " 0" : ""));
+      continue;
+    }
+    var name = FEATURES[Number(setting.objectForKey("CTFeatureTypeIdentifier")) + ":" + Number(setting.objectForKey("CTFeatureSelectorIdentifier"))];
+    if (name) features.push(name);
+  }
+  return features;
+}
+
+/** The outline, shadow and colour fill of a text layer; the other effects cannot be shown. */
+function layerStyle(style) {
+  var border = enabled(style.borders)[0];
+  var shadow = enabled(style.shadows)[0];
+  var fill = enabled(style.fills)[0];
+  var out = { stroke: null, shadow: null, color: null, other: false };
+  if (border) {
+    if (border.position === "Inside" || border.fillType !== "Color") out.other = true;
+    else out.stroke = { color: hex(border.color), width: border.position === "Outside" ? border.thickness : border.thickness / 2 };
+  }
+  if (shadow) out.shadow = { color: hex(shadow.color), x: shadow.x, y: shadow.y, blur: shadow.blur };
+  if (fill) {
+    if (fill.fillType === "Color") out.color = hex(fill.color);
+    else out.other = true;
+  }
+  if (enabled(style.innerShadows).length || (style.blur && style.blur.enabled)) out.other = true;
+  return out;
+}
+
 /** The selected text and the style of its first character. */
 function readSelection() {
   var found = selectedText();
   if (found.error) return { ok: false, error: found.error };
   var layer = found.layers[0];
   var style = layer.style;
-  var first = layer.sketchObject.attributedStringValue().attribute_atIndex_effectiveRange(NSFontAttributeName, 0, null);
-  var color = String(style.textColor || "").slice(0, 7); // "#rrggbbaa"
-  return {
-    ok: true,
+  var attributed = layer.sketchObject.attributedStringValue();
+  var run = MOPointer.alloc().init();
+  var first = attributed.attribute_atIndex_effectiveRange(NSFontAttributeName, 0, run);
+  var selection = {
+    text: String(layer.text),
+    font: first ? String(first.fontName()) : null,
+    size: style.fontSize || null,
+    color: hex(style.textColor),
+    // Sketch spaces letters in points, Typeshelf in thousandths of an em.
+    tracking: style.kerning && style.fontSize ? (style.kerning / style.fontSize) * 1000 : 0,
     count: found.layers.length,
-    selection: {
-      text: String(layer.text),
-      font: first ? String(first.fontName()) : null,
-      size: style.fontSize || null,
-      color: color || null,
-      // Sketch spaces letters in points, Typeshelf in thousandths of an em.
-      tracking: style.kerning && style.fontSize ? (style.kerning / style.fontSize) * 1000 : 0,
-      count: found.layers.length,
-    },
   };
+  // A detail Sketch does not give must not keep the text from being previewed.
+  try {
+    var effects = layerStyle(style);
+    var approximate = [];
+    if (first && Number(run.value().length) < Number(attributed.length())) approximate.push("mixed");
+    if (effects.other) approximate.push("effects");
+    selection.leading = style.lineHeight || null;
+    selection.align = style.alignment === "justified" ? "justify" : style.alignment || null;
+    selection.case = style.textTransform === "uppercase" ? "upper" : null;
+    selection.features = first ? fontFeatures(first) : [];
+    selection.stroke = effects.stroke;
+    selection.shadow = effects.shadow;
+    if (effects.color) selection.color = effects.color;
+    selection.approximate = approximate;
+  } catch (e) {
+    log("Typeshelf: " + e);
+  }
+  return { ok: true, count: found.layers.length, selection: selection };
 }
 
 /** Whether the font has every letter of the text; spaces and emoji do not count. */

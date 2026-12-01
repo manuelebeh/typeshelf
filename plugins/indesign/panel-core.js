@@ -19,7 +19,9 @@
  *   applyFont(psName)         → Promise<{ count } | { retry: true } | { error }>
  *                               retry: the application does not list the font yet
  *   selection()               → Promise<{ text, font, size, color, tracking, count } | { error }>
- *                               the selected text and the style of its first character
+ *                               the selected text and the style of its first character, plus
+ *                               any of leading, align, case, features, scaleX, scaleY, stroke,
+ *                               shadow and approximate (see "Local API" in plugins/README.md)
  * where error is "no_document", "no_selection" or a message.
  */
 (function (root) {
