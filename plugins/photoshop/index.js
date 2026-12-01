@@ -203,8 +203,10 @@ async function pictureWithout(doc, layers, artboard) {
   await core.executeAsModal(
     async (context) => {
       const history = await context.hostControl.suspendHistory({ documentID: doc.id, name: "Typeshelf" });
+      // Layers the user had hidden stay as they are.
+      const shown = layers.filter((layer) => layer.visible);
       try {
-        for (const layer of layers) layer.visible = false;
+        for (const layer of shown) layer.visible = false;
         const { imageData } = await imaging.getPixels({
           documentID: doc.id,
           sourceBounds: artboard,
@@ -215,6 +217,9 @@ async function pictureWithout(doc, layers, artboard) {
         image = await imaging.encodeImageData({ imageData, base64: true });
         imageData.dispose();
       } finally {
+        // Throwing the history state away is not enough: Undo would later bring back the layers
+        // hidden. They are shown again first.
+        for (const layer of shown) layer.visible = true;
         await context.hostControl.resumeHistory(history, false);
       }
     },
