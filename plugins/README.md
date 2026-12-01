@@ -190,8 +190,9 @@ browser only sends after a CORS preflight that Typeshelf always refuses.
 
 ## Known limits
 
-- Design preview: the style and the place of the text, and the picture of the artboard, were written
-  from each application's scripting reference and **not yet tried in the applications**. Only the
+- Design preview: the reading of the text, its place and the picture were tried by script in
+  Photoshop 2026, Illustrator 2026 and Sketch 2026.1. **Not tried**: After Effects, the installed
+  panels from end to end (including how a panel reads the exported picture), and Windows. Only the
   first selected text is placed and styled. The web view does not set text exactly as the application
   does: lines are centred on the box of the original, and a wider font runs past it.
   - Photoshop hides the text in a history state it then discards. No picture while Photoshop is busy
