@@ -23,6 +23,20 @@ few characters. Illustrator applies to the highlighted range, or to the whole of
 object. After Effects applies to the text layers selected in the active composition (every Source
 Text keyframe of each), Sketch to the selected text layers. InDesign and Figma do not offer this yet.
 
+## Fonts of a document
+
+Every plugin reports the fonts of the open document to Typeshelf, which shows a **card**: missing,
+of another version, not activated, activated by Typeshelf, already available. It opens on its own
+when something was activated or there is a new problem; reopen it by right-clicking the design
+button of the toolbar, or from **Insights ▸ Documents**.
+
+**Versions** come from Illustrator (the saved document's metadata), InDesign and After Effects
+24.5+. Photoshop, Sketch and Figma only give names. With a version, Typeshelf activates the copy of
+that version, and turns off another version it had turned on itself (a permanent activation stays
+permanent; a collection holding other styles is left alone). A font installed on the system is never
+touched: the difference is only shown. A library holds one copy of each font, so the other version
+has to be in another library.
+
 The panels follow the system language (English, or French on a French system).
 
 | Folder           | Application                       | Technology                    |
@@ -136,13 +150,22 @@ POST /v1/fonts/activate
 X-Typeshelf-Client: Photoshop
 Content-Type: application/json
 
-{ "fonts": ["Lora-Bold", "ClientBrand-Black"], "scope": "temporary", "google": true }
+{ "fonts": ["Lora-Bold", { "name": "ClientBrand-Black", "version": "Version 2.001" }],
+  "document": "poster.psd", "scope": "temporary", "google": true }
 ```
+
+A font is its PostScript name, or `{ name, version?, installed?, appLists? }` (`installed` is what
+the application says, absent when it cannot tell). With `document`, `/v1/fonts/status` takes the
+list as all the fonts of that document and shows it in Typeshelf. Each status answers `name`,
+`available`, `inLibrary`, `version?`, `otherVersion` (the copy in use is of another version) and
+`canMatch` (activating would fix it).
 
 Answer: `{ "results": [{ "name", "status", "family?", "source?", "message?" }] }` where `status` is one
 of `system` (installed on the system), `active` (already active), `activated` (activated by this
 request, `source` = `library` or `google`), `missing`, `error`. `scope` is `temporary` (until
-Typeshelf quits, the default) or `persistent`.
+Typeshelf quits, the default) or `persistent`. A result may also carry `version`, `wantedVersion`,
+`versionMismatch` (the copy in use is not of the version asked) and `replaced` (the version turned
+off to use the right one).
 
 A plugin cannot be called, so the plugins that can apply a font poll every second:
 
@@ -191,6 +214,8 @@ browser only sends after a CORS preflight that Typeshelf always refuses.
 
 ## Known limits
 
+- Document versions and the card: covered by tests and the app's demo mode. **Not tried** inside
+  Illustrator, InDesign, After Effects or Sketch.
 - Design preview: tried from the installed panel to the cards in Photoshop 2026, Illustrator 2026,
   After Effects 2026 and Sketch 2026.1. **Not tried**: Windows. Only one selected text is placed and
   styled: the first that is not hidden. The web view does not set text exactly as the application
