@@ -147,6 +147,8 @@ const state = {
   picked: new Set<string>(),
   /** Where a Shift selection starts. */
   anchor: null as string | null,
+  /** Collections, tags or smart sets ticked together in the sidebar (two or more, of one kind, else empty): `sidebar` is the last one. */
+  navPicked: new Set<string>(),
   search: "",
   filter: emptyFilter(),
   showFilters: false,
@@ -562,9 +564,13 @@ const filterCount = (): number => (isGoogle() ? googleFilterCount(state.googleFi
 
 const passes = (fam: Family, filter: Filter) => passesFilter(filter, fam, (status) => matches(fam, status));
 
+/** In what the sidebar shows: with several items ticked, in any of them. */
+const inSidebar = (fam: Family) =>
+  state.navPicked.size > 1 ? [...state.navPicked].some((key) => matches(fam, key)) : matches(fam, state.sidebar);
+
 function visibleFamilies(): Family[] {
   const list = state.families.filter(
-    (fam) => matches(fam, state.sidebar) && passes(fam, state.filter) && matchesSearch(fam.search, state.search),
+    (fam) => inSidebar(fam) && passes(fam, state.filter) && matchesSearch(fam.search, state.search),
   );
   // The families are already in name order.
   if (state.sort === "name-desc") list.reverse();
@@ -912,6 +918,12 @@ function showInLibrary(name: string) {
 
 function sidebarTitle(): string {
   const key = state.sidebar;
+  if (state.navPicked.size > 1) {
+    const n = state.navPicked.size;
+    if (key.startsWith("col:")) return tn(n, "{n} collection", "{n} collections");
+    if (key.startsWith("tag:")) return tn(n, "{n} tag", "{n} tags");
+    return tn(n, "{n} smart set", "{n} smart sets");
+  }
   const fixed: Record<string, string> = {
     all: t("All fonts"),
     starred: t("Favorites"),
@@ -1167,6 +1179,63 @@ function showSmartSetFilters(set: SmartSet) {
   render();
 }
 
+/** ⌘ or Ctrl click adds an item to the ones ticked, Shift click ticks the items from the last one. Only collections, tags
+ * and smart sets can be ticked, and one kind at a time. Returns false when the click is a plain one. */
+function pickNav(key: string, range: boolean): boolean {
+  const kind = key.slice(0, key.indexOf(":"));
+  if (!["col", "tag", "set"].includes(kind)) return false;
+  const here = state.sidebar.startsWith(`${kind}:`) ? state.sidebar : null;
+  const set = new Set(state.navPicked.size ? state.navPicked : here ? [here] : []);
+  if (range && here) {
+    const keys = [...document.querySelectorAll<HTMLElement>(`#sidebar-nav [data-nav^="${kind}:"]`)].map((el) => el.dataset.nav!);
+    const [a, b] = [keys.indexOf(here), keys.indexOf(key)];
+    if (a >= 0 && b >= 0) keys.slice(Math.min(a, b), Math.max(a, b) + 1).forEach((k) => set.add(k));
+  } else set.has(key) ? set.delete(key) : set.add(key);
+  state.sidebar = set.has(key) ? key : ([...set].pop() ?? key);
+  state.navPicked = set.size > 1 ? set : new Set();
+  state.picked = new Set();
+  state.compare = null;
+  render();
+  $("#family-list").scrollTop = 0;
+  return true;
+}
+
+/** The menu of several items ticked in the sidebar. */
+function navMenu(keys: string[]): (MenuItem | "-")[] {
+  const kind = keys[0].slice(0, keys[0].indexOf(":")) as Kind | "set";
+  const ids = keys.map((k) => k.slice(k.indexOf(":") + 1));
+  const families = state.families.filter((f) => keys.some((k) => matches(f, k)));
+  const items: (MenuItem | "-")[] = [
+    { label: t("Activate their fonts"), action: () => setScope(families, "persistent") },
+    { label: t("Activate temporarily"), action: () => setScope(families, "temporary") },
+    { label: t("Deactivate their fonts"), action: () => setScope(families, "none") },
+    "-",
+  ];
+  if (kind !== "set") items.push(...moveItems(kind, ids), "-");
+  const label = kind === "col" ? tn(ids.length, "{n} collection", "{n} collections") : kind === "tag" ? tn(ids.length, "{n} tag", "{n} tags") : tn(ids.length, "{n} smart set", "{n} smart sets");
+  items.push({
+    label: t("Delete {what}…", { what: label }),
+    danger: true,
+    edit: true,
+    action: async () => {
+      const ok = await ask(t("Delete {what}? The fonts are not deleted.", { what: label }), {
+        title: t("Delete {what}", { what: label }),
+        kind: "warning",
+        okLabel: t("Delete"),
+        cancelLabel: t("Cancel"),
+      });
+      if (!ok) return;
+      const remove = kind === "col" ? api.deleteCollection : kind === "tag" ? api.deleteTag : api.deleteSmartSet;
+      void run(
+        (async () => {
+          for (const id of ids) await remove(id);
+        })(),
+      );
+    },
+  });
+  return items;
+}
+
 function smartSetMenu(id: string): (MenuItem | "-")[] {
   const set = smartSet(id);
   if (!set) return [];
@@ -1202,6 +1271,7 @@ async function showOpenedLibrary() {
   state.sidebar = "all";
   state.selected = null;
   state.picked = new Set();
+  state.navPicked = new Set();
   state.compare = null;
   state.faceId = null;
   state.insights = null;
@@ -1349,6 +1419,15 @@ function render() {
 
 function renderSidebar() {
   $("#library-name").textContent = state.lib?.name ?? "";
+  // What was ticked and is gone (deleted here or on another computer) drops out.
+  if (state.navPicked.size) {
+    const exists = (key: string) => {
+      const id = key.slice(key.indexOf(":") + 1);
+      return key.startsWith("col:") ? !!state.lib?.collections.some((c) => c.id === id) : key.startsWith("tag:") ? !!state.lib?.tags.some((t) => t.id === id) : !!smartSet(id);
+    };
+    const left = [...state.navPicked].filter(exists);
+    state.navPicked = left.length > 1 && left.includes(state.sidebar) ? new Set(left) : new Set();
+  }
   renderLibraryStatus();
   const count = (key: string): number | string => {
     if (key === "insights") return state.insights?.groups.length || "";
@@ -1356,7 +1435,7 @@ function renderSidebar() {
     return state.systemLoading && (key === "system" || key === "all") ? "…" : countOf(key);
   };
   const item = (key: string, label: string, glyph: string, extra = "") =>
-    `<button class="nav-item${state.sidebar === key ? " selected" : ""}" data-nav="${esc(key)}" ${extra}>
+    `<button class="nav-item${state.sidebar === key || state.navPicked.has(key) ? " selected" : ""}" data-nav="${esc(key)}" ${extra}>
        ${glyph}<span class="nav-label">${esc(label)}</span>
        <span class="badge">${count(key)}</span>
      </button>`;
@@ -3027,7 +3106,7 @@ function familyMenu(families: Family[]): (MenuItem | "-")[] {
     "-",
     ...tagItems(families),
   );
-  if (state.sidebar.startsWith("col:")) {
+  if (state.sidebar.startsWith("col:") && state.navPicked.size < 2) {
     const id = state.sidebar.slice(4);
     // Only a font put in this collection itself: one that comes from a collection inside it is removed there.
     const direct = new Set(state.lib?.membership[id] ?? []);
@@ -3098,10 +3177,17 @@ function tagMenu(id: string): (MenuItem | "-")[] {
 }
 
 /** "Move to": the top, then every collection or tag but the item itself and what it holds, indented like the sidebar. */
-function moveItems(kind: Kind, id: string): MenuItem[] {
-  const current = nodesOf(kind).find((c) => c.id === id)?.parent ?? null;
-  const inside = within(id, kind);
-  const move = (parent: string | null) => () => run(kind === "col" ? api.moveCollection(id, parent) : api.moveTag(id, parent));
+function moveItems(kind: Kind, ids: string | string[]): MenuItem[] {
+  const all = typeof ids === "string" ? [ids] : ids;
+  const parents = new Set(all.map((id) => nodesOf(kind).find((c) => c.id === id)?.parent ?? null));
+  const current = parents.size === 1 ? [...parents][0] : undefined;
+  const inside = new Set(all.flatMap((id) => [...within(id, kind)]));
+  const move = (parent: string | null) => () =>
+    run(
+      (async () => {
+        for (const id of all) await (kind === "col" ? api.moveCollection(id, parent) : api.moveTag(id, parent));
+      })(),
+    );
   const places: MenuItem[] = [];
   const list = (parent: string | null, depth: number) => {
     for (const c of childrenOf(parent, kind)) {
@@ -3111,7 +3197,7 @@ function moveItems(kind: Kind, id: string): MenuItem[] {
     }
   };
   list(null, 0);
-  return [{ label: t("Move to"), header: true, edit: true }, { label: `${current ? "  " : "✓"} ${t("Top level")}`, edit: true, action: move(null) }, ...places];
+  return [{ label: t("Move to"), header: true, edit: true }, { label: `${current === null ? "✓" : "  "} ${t("Top level")}`, edit: true, action: move(null) }, ...places];
 }
 
 function collectionMenu(id: string): (MenuItem | "-")[] {
@@ -3282,8 +3368,10 @@ function wire() {
         { label: t("New smart tag…"), action: () => newTag(true) },
       ]);
     const nav = target.closest<HTMLElement>("[data-nav]");
+    if (nav && (e.metaKey || e.ctrlKey || e.shiftKey) && pickNav(nav.dataset.nav!, e.shiftKey)) return;
     if (nav) {
       state.sidebar = nav.dataset.nav!;
+      state.navPicked = new Set();
       state.picked = new Set();
       state.compare = null;
       if (isInsights()) {
@@ -3296,17 +3384,22 @@ function wire() {
       $("#family-list").scrollTop = 0;
     }
   });
+  sidebar.addEventListener("mousedown", (e) => {
+    if (e.shiftKey) e.preventDefault(); // else the web view selects the text between the two clicks
+  });
   sidebar.addEventListener("contextmenu", (e) => {
     const el = (e.target as HTMLElement).closest<HTMLElement>("[data-collection], [data-tag], [data-set]");
     if (!el) return;
     e.preventDefault();
     const { collection, tag, set } = el.dataset;
+    const key = collection ? `col:${collection}` : tag ? `tag:${tag}` : `set:${set}`;
+    if (state.navPicked.has(key)) return showMenu(e.clientX, e.clientY, navMenu([...state.navPicked]));
     showMenu(e.clientX, e.clientY, collection ? collectionMenu(collection) : tag ? tagMenu(tag) : smartSetMenu(set!));
   });
   // Drag a collection or a tag onto another of its kind to put it inside, or onto the heading of
   // its section for the top.
   const NODE_TYPE = "application/x-typeshelf-node";
-  let dragged: { kind: Kind; id: string } | null = null;
+  let dragged: { kind: Kind; ids: string[] } | null = null;
   const nodeDrop = (e: DragEvent) => {
     if (!dragged || !e.dataTransfer?.types.includes(NODE_TYPE)) return null;
     const attr = dragged.kind === "col" ? "collection" : "tag";
@@ -3315,8 +3408,12 @@ function wire() {
   sidebar.addEventListener("dragstart", (e) => {
     const el = (e.target as HTMLElement).closest<HTMLElement>("[data-collection], [data-tag]");
     if (!el || !e.dataTransfer) return;
-    dragged = el.dataset.collection ? { kind: "col", id: el.dataset.collection } : { kind: "tag", id: el.dataset.tag! };
-    e.dataTransfer.setData(NODE_TYPE, dragged.id);
+    const kind: Kind = el.dataset.collection ? "col" : "tag";
+    const id = el.dataset.collection ?? el.dataset.tag!;
+    // Dragging one of the ticked items takes all of them.
+    const ticked = [...state.navPicked].filter((k) => k.startsWith(`${kind}:`)).map((k) => k.slice(kind.length + 1));
+    dragged = { kind, ids: ticked.includes(id) ? ticked : [id] };
+    e.dataTransfer.setData(NODE_TYPE, dragged.ids.join(","));
     e.dataTransfer.effectAllowed = "move";
   });
   sidebar.addEventListener("dragend", () => (dragged = null));
@@ -3334,17 +3431,21 @@ function wire() {
     if (!el || !dragged) return;
     e.preventDefault();
     el.classList.remove("drop-target");
-    const { kind, id } = dragged;
+    const { kind, ids } = dragged;
     dragged = null;
     const parent = (kind === "col" ? el.dataset.collection : el.dataset.tag) ?? null;
-    if (parent && within(id, kind).has(parent)) return toast(t("Cannot go inside itself"), true);
-    if (nodesOf(kind).find((c) => c.id === id)?.parent !== parent) {
-      if (parent) {
-        openCollections.add(parent);
-        saveOpenCollections();
-      }
-      void run(kind === "col" ? api.moveCollection(id, parent) : api.moveTag(id, parent));
+    if (parent && ids.some((id) => within(id, kind).has(parent))) return toast(t("Cannot go inside itself"), true);
+    const moving = ids.filter((id) => (nodesOf(kind).find((c) => c.id === id)?.parent ?? null) !== parent);
+    if (!moving.length) return;
+    if (parent) {
+      openCollections.add(parent);
+      saveOpenCollections();
     }
+    void run(
+      (async () => {
+        for (const id of moving) await (kind === "col" ? api.moveCollection(id, parent) : api.moveTag(id, parent));
+      })(),
+    );
   });
   // Drag a family from the list onto a collection or a manual tag.
   const dropTarget = (e: Event) => {
@@ -3911,6 +4012,10 @@ function wire() {
       const typing = (e.target as HTMLElement).closest("input, select, textarea, [contenteditable], dialog");
       if (!$("#menu").hidden) hideMenu();
       else if (!typing && state.compare) closeCompare();
+      else if (!typing && state.navPicked.size) {
+        state.navPicked = new Set();
+        render();
+      }
       else if (!typing && state.picked.size) selectFamily(state.selected);
       else if (!typing && designActive()) closeDesign();
       else if (!typing && state.selected) selectFamily(null);
