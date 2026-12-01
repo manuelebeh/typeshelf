@@ -142,6 +142,10 @@ const state = {
   families: [] as Family[],
   sidebar: "all",
   selected: null as string | null,
+  /** Families ticked together with ⌘ or Shift (two or more, else empty): `selected` stays the one the details show. */
+  picked: new Set<string>(),
+  /** Where a Shift selection starts. */
+  anchor: null as string | null,
   search: "",
   filter: emptyFilter(),
   showFilters: false,
@@ -374,6 +378,7 @@ function indexFamilies() {
     }
   }
   if (state.selected && !state.selected.startsWith("g:") && !familyByKey(state.selected)) state.selected = null;
+  prunePicked(familiesByKey.keys());
 }
 
 function activation(family: Family): Activation {
@@ -947,7 +952,12 @@ const setScope = (families: Family[], scope: Scope) => {
   return run(api.setActivation(paths, scope));
 };
 
-const setStarred = (fam: Family, starred: boolean) => libraryAction([fam], () => api.setStarred(fam.name, starred));
+const setStarred = (fam: Family, starred: boolean) => setStarredAll([fam], starred);
+
+const setStarredAll = (families: Family[], starred: boolean) =>
+  libraryAction(families, async () => {
+    for (const fam of families) await api.setStarred(fam.name, starred);
+  });
 
 async function importPaths(paths: string[]) {
   if (!paths.length || !canEdit()) return;
@@ -1111,6 +1121,7 @@ function tagChip(tag: Tag) {
 async function showOpenedLibrary() {
   state.sidebar = "all";
   state.selected = null;
+  state.picked = new Set();
   state.faceId = null;
   state.insights = null;
   state.insightsSelected.clear();
@@ -1470,6 +1481,7 @@ function drawList() {
   renderFilterBar();
   if (isGoogle()) return renderGoogleList();
   const families = visibleFamilies();
+  prunePicked(families.map((f) => f.key));
   $("#list-title").textContent = sidebarTitle();
   $("#list-subtitle").textContent =
     state.systemLoading && (state.sidebar === "all" || state.sidebar === "system")
@@ -1887,7 +1899,7 @@ function starButton(fam: Family) {
 
 function renderCard(fam: Family): string {
   const act = activation(fam);
-  return `<div class="font-card${fam.key === state.selected ? " selected" : ""}${act === "missing" ? " missing" : ""}" data-family="${esc(fam.key)}" draggable="true">
+  return `<div class="font-card${isSelected(fam.key) ? " selected" : ""}${act === "missing" ? " missing" : ""}" data-family="${esc(fam.key)}" draggable="true">
     <div class="card-head">
       <span class="dot ${act}" title="${esc(act === "missing" ? missingLabel(fam) : activationLabels()[act])}"></span>
       <span class="card-name">${esc(fam.name)}</span>
@@ -1918,7 +1930,7 @@ function renderRow(fam: Family): string {
   const act = activation(fam);
   const open = state.expanded.has(fam.key);
   const many = fam.faces.length > 1;
-  return `<div class="t-row${fam.key === state.selected ? " selected" : ""}${act === "missing" ? " missing" : ""}" data-family="${esc(fam.key)}" draggable="true">
+  return `<div class="t-row${isSelected(fam.key) ? " selected" : ""}${act === "missing" ? " missing" : ""}" data-family="${esc(fam.key)}" draggable="true">
       <span>${many ? `<button class="chevron${open ? " open" : ""}" data-action="expand" aria-label="${esc(t("Show the styles"))}">${icon("chevron", 14)}</button>` : ""}</span>
       <span class="dot ${act}" title="${esc(activationLabels()[act])}"></span>
       <span class="t-preview" ${previewAttrs(cardFace(fam))}>${esc(previewTextOf(fam.name))}</span>
@@ -2305,6 +2317,49 @@ function noteField(family: string): string {
   return `<textarea id="note" class="note" data-family="${esc(family)}" rows="2" maxlength="10000" aria-label="${esc(t("Note"))}" placeholder="${esc(t("Add a note…"))}"${readOnly ? " readonly" : ""}>${esc(note)}</textarea>`;
 }
 
+const scopeButton = (scope: Scope, label: string, on: boolean) =>
+  `<button data-scope="${scope}" class="${on ? "on" : ""}">${label}</button>`;
+
+/** The panel while several families are selected: what they have in common, and the actions on all of them. */
+function renderGroupDetail(pane: HTMLElement, families: Family[]) {
+  pane.classList.remove("missing");
+  const acts = new Set(families.map(activation));
+  const act: Activation = acts.size === 1 ? [...acts][0] : "mixed";
+  const starred = families.every((f) => f.starred);
+  const styles = families.reduce((n, f) => n + f.faces.length, 0);
+  const changeable = families.some((f) => !f.system && f.paths.length);
+  pane.innerHTML = `
+    <header class="detail-head">
+      <div class="detail-top" data-tauri-drag-region>
+        <div class="detail-name">
+          <strong>${tn(families.length, "{n} family selected", "{n} families selected")}</strong>
+          <span class="muted">${tn(styles, "{n} style", "{n} styles")}</span>
+        </div>
+        <button class="tool" data-action="more" title="${esc(t("More actions"))}" aria-label="${esc(t("More actions"))}">${icon("more")}</button>
+        <button class="tool" data-action="close" title="${esc(t("Close the details"))}" aria-label="${esc(t("Close the details"))}">${icon("close")}</button>
+      </div>
+      <div class="status-line">
+        ${
+          changeable
+            ? `<div class="segmented" title="${esc(activationLabels()[act])}">
+                ${scopeButton("none", t("Off"), act === "inactive")}
+                ${scopeButton("temporary", t("Session"), act === "temporary")}
+                ${scopeButton("persistent", t("On"), act === "persistent")}
+              </div>`
+            : `<span class="dot ${act}"></span><span>${esc(activationLabels()[act])}</span>`
+        }
+        <span class="spacer"></span>
+        <button class="star${starred ? " on" : ""}" data-action="star" title="${esc(starred ? t("Remove from favorites") : t("Add to favorites"))}">${starred ? "★" : "☆"}</button>
+      </div>
+      <div class="detail-tags"><button class="chip-add" data-action="tags">＋ ${t("Tag")}</button></div>
+    </header>
+    <div class="detail-body group-list">${families
+      .map(
+        (f) => `<div class="group-item"><span class="group-name" style="font-family:${cssFont(f.rep)}">${esc(f.name)}</span><span class="muted">${tn(f.faces.length, "{n} style", "{n} styles")}</span></div>`,
+      )
+      .join("")}</div>`;
+}
+
 function renderDetail() {
   const pane = $("#detail");
   pane.classList.remove("missing");
@@ -2327,6 +2382,8 @@ function renderDetail() {
     pane.innerHTML = "";
     return;
   }
+  const group = pickedFamilies();
+  if (group.length > 1) return renderGroupDetail(pane, group);
   if (state.tab === "axes" && !fam.variable) state.tab = "specimen";
   const face = currentFace(fam);
   const act = activation(fam);
@@ -2341,9 +2398,6 @@ function renderDetail() {
   ];
   if (fam.variable) tabs.push(["axes", t("Variable")]);
   tabs.push(["info", t("Info")]);
-
-  const scopeButton = (scope: Scope, label: string, on: boolean) =>
-    `<button data-scope="${scope}" class="${on ? "on" : ""}">${label}</button>`;
 
   // A redraw while someone types a note keeps the field, with its caret.
   const typed = pane.querySelector<HTMLTextAreaElement>("#note");
@@ -2711,7 +2765,8 @@ function familyMenu(families: Family[]): (MenuItem | "-")[] {
   const first = families[0];
   const names = families.map((f) => f.name);
   const items: (MenuItem | "-")[] = [];
-  if (!first.system && first.paths.length) {
+  const starred = families.every((f) => f.starred);
+  if (families.some((f) => !f.system && f.paths.length)) {
     items.push(
       { label: t("Activate"), action: () => setScope(families, "persistent") },
       { label: t("Activate temporarily"), action: () => setScope(families, "temporary") },
@@ -2720,7 +2775,7 @@ function familyMenu(families: Family[]): (MenuItem | "-")[] {
     );
   }
   items.push(
-    { label: first.starred ? t("Remove from favorites") : t("Add to favorites"), action: () => setStarred(first, !first.starred), edit: true },
+    { label: starred ? t("Remove from favorites") : t("Add to favorites"), action: () => setStarredAll(families, !starred), edit: true },
     "-",
     { label: t("Add to a collection"), header: true, edit: true },
     ...(state.lib?.collections ?? []).map((c) => ({
@@ -2737,15 +2792,17 @@ function familyMenu(families: Family[]): (MenuItem | "-")[] {
     items.push({ label: t("Remove from this collection"), action: () => run(api.removeFromCollection(id, names)), edit: true });
   }
   items.push("-");
-  if (first.system) items.push({ label: t("Copy the file into the library"), action: () => copyToLibrary(families), edit: true });
-  if (first.paths.length) {
+  const installed = families.filter((f) => f.system);
+  if (installed.length) items.push({ label: t("Copy the file into the library"), action: () => copyToLibrary(installed), edit: true });
+  if (families.length === 1 && first.paths.length) {
     items.push({ label: t("Show in folder"), action: () => revealItemInDir(first.paths[0]).catch((e) => toast(String(e), true)) });
   }
-  if (first.inLibrary) {
+  const kept = families.filter((f) => f.inLibrary);
+  if (kept.length) {
     items.push(
-      first.system
-        ? { label: t("Forget favorite, tags and collections…"), danger: true, action: () => removeFamilies(families), edit: true }
-        : { label: t("Remove from library…"), danger: true, action: () => removeFamilies(families), edit: true },
+      kept.every((f) => f.system)
+        ? { label: t("Forget favorite, tags and collections…"), danger: true, action: () => removeFamilies(kept), edit: true }
+        : { label: t("Remove from library…"), danger: true, action: () => removeFamilies(kept), edit: true },
     );
   }
   return items;
@@ -2827,7 +2884,72 @@ function toast(message: string, error = false, duration = error ? 6000 : 3000) {
 
 // ------------------------------------------------------------------ events
 
-function selectFamily(key: string | null, faceId: string | null = null) {
+/** What a drag from the list carries: the keys of the families, as JSON. */
+const FAMILY_TYPE = "application/x-typeshelf-family";
+
+function draggedFamilies(data: string): Family[] {
+  try {
+    const keys: unknown = JSON.parse(data);
+    return Array.isArray(keys) ? keys.flatMap((k) => familyByKey(String(k)) ?? []) : [];
+  } catch {
+    return [];
+  }
+}
+
+const isSelected = (key: string) => key === state.selected || state.picked.has(key);
+
+/** The families ticked together, in the order of the list: empty with a single selection. */
+function pickedFamilies(): Family[] {
+  return state.picked.size > 1 ? visibleFamilies().filter((f) => state.picked.has(f.key)) : [];
+}
+
+/** What an action on `fam` reaches: the whole selection when `fam` is part of it. */
+const targetsOf = (fam: Family): Family[] => (state.picked.has(fam.key) ? pickedFamilies() : [fam]);
+
+/** Forgets the ticked families that are not in `keys` any more. */
+function prunePicked(keys: Iterable<string>) {
+  if (!state.picked.size) return;
+  const present = new Set(keys);
+  const left = [...state.picked].filter((k) => present.has(k));
+  state.picked = left.length > 1 ? new Set(left) : new Set();
+}
+
+function markSelection() {
+  $("#family-list")
+    .querySelectorAll<HTMLElement>(".font-card, .t-row:not(.t-face)")
+    .forEach((row) => row.classList.toggle("selected", isSelected(row.dataset.family!)));
+}
+
+/** ⌘ or Ctrl click: adds a family to the selection or takes it out. */
+function togglePicked(key: string) {
+  const set = new Set(state.picked);
+  if (!set.size && state.selected && !state.selected.startsWith("g:")) set.add(state.selected);
+  set.has(key) ? set.delete(key) : set.add(key);
+  state.anchor = key;
+  const focus = set.has(key) ? key : ([...set].pop() ?? null);
+  setPicked(set, focus);
+}
+
+/** Shift click or arrow: selects the families from the anchor to `key`. */
+function pickRange(key: string) {
+  const keys = visibleFamilies().map((f) => f.key);
+  const from = keys.indexOf(state.anchor ?? state.selected ?? key);
+  const to = keys.indexOf(key);
+  if (to < 0) return;
+  if (from < 0) return selectFamily(key);
+  setPicked(new Set(keys.slice(Math.min(from, to), Math.max(from, to) + 1)), key);
+}
+
+function setPicked(set: Set<string>, focus: string | null) {
+  state.picked = set.size > 1 ? set : new Set();
+  selectFamily(focus ?? [...set][0] ?? null, null, true);
+}
+
+function selectFamily(key: string | null, faceId: string | null = null, keepPicked = false) {
+  if (!keepPicked) {
+    state.picked = new Set();
+    state.anchor = key;
+  }
   if (state.selected !== key) {
     state.selected = key;
     state.features.clear();
@@ -2836,9 +2958,7 @@ function selectFamily(key: string | null, faceId: string | null = null) {
     state.faceId = null;
   }
   if (faceId) state.faceId = faceId;
-  $("#family-list")
-    .querySelectorAll<HTMLElement>(".font-card, .t-row:not(.t-face)")
-    .forEach((row) => row.classList.toggle("selected", row.dataset.family === key));
+  markSelection();
   renderDetail();
   if (designActive()) {
     refreshDesignFaces();
@@ -2887,6 +3007,7 @@ function wire() {
     const nav = target.closest<HTMLElement>("[data-nav]");
     if (nav) {
       state.sidebar = nav.dataset.nav!;
+      state.picked = new Set();
       if (isInsights()) {
         state.insightsView = "overview";
         state.insightsSelected.clear();
@@ -2912,7 +3033,7 @@ function wire() {
   };
   sidebar.addEventListener("dragover", (e) => {
     const el = dropTarget(e);
-    if (el && e.dataTransfer?.types.includes("application/x-typeshelf-family")) {
+    if (el && e.dataTransfer?.types.includes(FAMILY_TYPE)) {
       e.preventDefault();
       el.classList.add("drop-target");
     }
@@ -2922,16 +3043,17 @@ function wire() {
   );
   sidebar.addEventListener("drop", (e) => {
     const el = dropTarget(e);
-    const fam = familyByKey(e.dataTransfer?.getData("application/x-typeshelf-family") ?? null);
-    if (!el || !fam) return;
+    const families = draggedFamilies(e.dataTransfer?.getData(FAMILY_TYPE) ?? "");
+    if (!el || !families.length) return;
     e.preventDefault();
     el.classList.remove("drop-target");
+    const names = families.map((f) => f.name);
     if (el.dataset.tag) {
       const tag = state.lib?.tags.find((t) => t.id === el.dataset.tag);
-      return void libraryAction([fam], () => api.setTagged(el.dataset.tag!, [fam.name], true), t("Tag “{name}” added", { name: tag?.name ?? "" }));
+      return void libraryAction(families, () => api.setTagged(el.dataset.tag!, names, true), t("Tag “{name}” added", { name: tag?.name ?? "" }));
     }
     const collection = state.lib?.collections.find((c) => c.id === el.dataset.collection);
-    libraryAction([fam], () => api.addToCollection(el.dataset.collection!, [fam.name]), t("Added to “{name}”", { name: collection?.name ?? "" }));
+    libraryAction(families, () => api.addToCollection(el.dataset.collection!, names), t("Added to “{name}”", { name: collection?.name ?? "" }));
   });
 
   const list = $("#family-list");
@@ -2975,11 +3097,12 @@ function wire() {
     if (!row || !fam) return;
     const action = target.closest<HTMLElement>("[data-action]")?.dataset.action;
     if (action === "star") return void setStarred(fam, !fam.starred);
-    if (action === "toggle") return void setScope([fam], activation(fam) === "inactive" ? "persistent" : "none");
+    if (action === "toggle") return void setScope(targetsOf(fam), activation(fam) === "inactive" ? "persistent" : "none");
     if (action === "expand") {
       state.expanded.has(fam.key) ? state.expanded.delete(fam.key) : state.expanded.add(fam.key);
       return renderList();
     }
+    if (!row.dataset.face && (e.metaKey || e.ctrlKey || e.shiftKey)) return e.shiftKey ? pickRange(fam.key) : togglePicked(fam.key);
     if (e.detail === 1 && designActive()) designClick = { family: fam.key, face: row.dataset.face };
     selectFamily(fam.key, row.dataset.face ?? null);
   });
@@ -2998,9 +3121,12 @@ function wire() {
     },
     true,
   );
+  list.addEventListener("mousedown", (e) => {
+    if (e.shiftKey) e.preventDefault(); // else the web view selects the text between the two clicks
+  });
   list.addEventListener("dblclick", (e) => {
     const row = (e.target as HTMLElement).closest<HTMLElement>("[data-family]");
-    if (!row || (e.target as HTMLElement).closest("button") || designActive()) return;
+    if (!row || (e.target as HTMLElement).closest("button") || designActive() || e.metaKey || e.ctrlKey || e.shiftKey) return;
     settings.inspector = true;
     selectFamily(row.dataset.family!);
   });
@@ -3010,6 +3136,7 @@ function wire() {
     if (!fam) return;
     e.preventDefault();
     const faceId = row.dataset.face ?? null;
+    if (!faceId && state.picked.has(fam.key)) return showMenu(e.clientX, e.clientY, familyMenu(pickedFamilies()));
     selectFamily(fam.key, faceId);
     const face = fam.faces.find((f) => f.id === faceId);
     applyItems(fam, face).then((apply) => showMenu(e.clientX, e.clientY, [...apply, "-", ...familyMenu([fam])]));
@@ -3017,12 +3144,20 @@ function wire() {
   list.addEventListener("dragstart", (e) => {
     const row = (e.target as HTMLElement).closest<HTMLElement>("[data-family]");
     if (row && e.dataTransfer) {
-      e.dataTransfer.setData("application/x-typeshelf-family", row.dataset.family!);
+      // Dragging one of the ticked families takes all of them.
+      const keys = state.picked.has(row.dataset.family!) ? pickedFamilies().map((f) => f.key) : [row.dataset.family!];
+      e.dataTransfer.setData(FAMILY_TYPE, JSON.stringify(keys));
       e.dataTransfer.effectAllowed = "copy";
     }
   });
   list.addEventListener("keydown", (e) => {
     if (isInsights()) return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a" && !isGoogle()) {
+      e.preventDefault();
+      const all = visibleFamilies();
+      state.anchor = all[0]?.key ?? null;
+      return setPicked(new Set(all.map((f) => f.key)), state.selected ?? all[0]?.key ?? null);
+    }
     const columns = settings.view === "rows" ? 1 : familyList.active ? familyList.columns : getComputedStyle(list).gridTemplateColumns.split(" ").length;
     const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: columns, ArrowUp: -columns }[e.key];
     if (!step) return;
@@ -3035,7 +3170,8 @@ function wire() {
     const i = state.selected ? keys.indexOf(state.selected) : -1;
     const next = keys[i < 0 ? 0 : Math.max(0, Math.min(keys.length - 1, i + step))];
     if (next) {
-      selectFamily(next);
+      if (e.shiftKey && !isGoogle()) pickRange(next);
+      else selectFamily(next);
       revealSelected("nearest");
     }
   });
@@ -3117,7 +3253,7 @@ function wire() {
     const fam = familyByKey(state.selected);
     if (!fam) return;
     const scope = target.closest<HTMLElement>("[data-scope]")?.dataset.scope as Scope | undefined;
-    if (scope) return void setScope([fam], scope);
+    if (scope) return void setScope(targetsOf(fam), scope);
     const tab = target.closest<HTMLElement>("[data-tab]")?.dataset.tab as Tab | undefined;
     if (tab) {
       state.tab = tab;
@@ -3158,14 +3294,17 @@ function wire() {
     }
     const actionEl = target.closest<HTMLElement>("[data-action]");
     switch (actionEl?.dataset.action) {
-      case "star":
-        return void setStarred(fam, !fam.starred);
+      case "star": {
+        const group = targetsOf(fam);
+        return void setStarredAll(group, !group.every((f) => f.starred));
+      }
       case "more":
+        if (state.picked.has(fam.key)) return menuBelow(actionEl, familyMenu(pickedFamilies()));
         return void applyItems(fam).then((apply) => menuBelow(actionEl, [...apply, "-", ...familyMenu([fam])]));
       case "close":
         return selectFamily(null);
       case "tags":
-        return menuBelow(actionEl, tagItems([fam]));
+        return menuBelow(actionEl, tagItems(targetsOf(fam)));
       case "reveal":
         return void revealItemInDir(actionEl.dataset.path!).catch((err) => toast(String(err), true));
       case "copy-char":
@@ -3426,6 +3565,7 @@ function wire() {
     if (e.key === "Escape") {
       const typing = (e.target as HTMLElement).closest("input, select, textarea, [contenteditable], dialog");
       if (!$("#menu").hidden) hideMenu();
+      else if (!typing && state.picked.size) selectFamily(state.selected);
       else if (!typing && designActive()) closeDesign();
       else if (!typing && state.selected) selectFamily(null);
     }
