@@ -209,10 +209,13 @@ function typeshelfExport(doc, ranges, index, side) {
   var saved = doc.saved;
   var active = doc.artboards.getActiveArtboardIndex();
   var hidden = [];
+  var exported = false;
   try {
     if (file.exists) file.remove();
     for (var i = 0; i < ranges.length; i++) {
       var frame = ranges[i].story.textFrames[0];
+      // Not seen anyway, or already hidden through another range of its story.
+      if (frame.opacity === 0) continue;
       hidden.push({ frame: frame, opacity: frame.opacity });
       frame.opacity = 0;
     }
@@ -223,11 +226,19 @@ function typeshelfExport(doc, ranges, index, side) {
     options.transparency = false;
     options.horizontalScale = options.verticalScale = Math.min(100, (1600 / side) * 100);
     doc.exportFile(file, ExportType.PNG24, options);
+    exported = true;
     return file.exists ? file.fsName : null;
   } catch (e) {
     return null;
   } finally {
-    for (var k = hidden.length - 1; k >= 0; k--) hidden[k].frame.opacity = hidden[k].opacity;
+    /*
+     * The export records the hidden texts as a step of the history: setting their opacity back
+     * would add a second one, and the user's next Undo would hide them again. Undoing the step
+     * instead leaves one that changes nothing. Without that step (nothing hidden, or no export),
+     * Undo would revert the user's own work.
+     */
+    if (exported && hidden.length) app.undo();
+    for (var k = hidden.length - 1; k >= 0; k--) if (hidden[k].frame.opacity !== hidden[k].opacity) hidden[k].frame.opacity = hidden[k].opacity;
     doc.artboards.setActiveArtboardIndex(active);
     // Nothing changed: the document is as saved as it was.
     if (saved) doc.saved = true;
