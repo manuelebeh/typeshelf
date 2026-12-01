@@ -357,6 +357,7 @@ mod tests {
                 added_at: 0,
                 available: true,
                 imported_on: None,
+                traits: None,
                 versions: Vec::new(),
             }
         }

@@ -1,3 +1,4 @@
+use crate::traits::Traits;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -18,6 +19,10 @@ pub struct Face {
     pub italic: bool,
     pub mono: bool,
     pub classification: String,
+    /// What the file measures to (finer class, proportions, scripts). Read from the file here, not
+    /// kept in a library, so it is absent until the file has been measured.
+    #[serde(default)]
+    pub traits: Option<Traits>,
     pub version: Option<String>,
     pub designer: Option<String>,
     pub manufacturer: Option<String>,

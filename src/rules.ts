@@ -9,6 +9,7 @@ export type Field =
   | "designer"
   | "manufacturer"
   | "classification"
+  | "subclass"
   | "weight"
   | "width"
   | "feature"
@@ -41,6 +42,7 @@ export const FIELDS: Record<Field, { label: string; kind: Kind }> = {
   designer: { label: N_("Designer"), kind: "text" },
   manufacturer: { label: N_("Foundry"), kind: "text" },
   classification: { label: N_("Classification"), kind: "enum" },
+  subclass: { label: N_("Fine classification"), kind: "enum" },
   weight: { label: N_("Weight"), kind: "number" },
   width: { label: N_("Width class (1–9)"), kind: "number" },
   feature: { label: N_("OpenType feature"), kind: "tag" },
@@ -82,7 +84,7 @@ export const OPS: Record<Kind, { op: Op; label: string }[]> = {
 
 export const defaultCondition = (field: Field = "family"): Condition => {
   const kind = FIELDS[field].kind;
-  return { field, op: OPS[kind][0].op, value: kind === "enum" ? "sans" : kind === "days" ? "30" : "" };
+  return { field, op: OPS[kind][0].op, value: kind === "enum" ? (field === "subclass" ? "didone" : "sans") : kind === "days" ? "30" : "" };
 };
 
 /** Parses a stored rule, dropping anything malformed. */
@@ -131,7 +133,13 @@ function test(c: Condition, face: Face, fam: FamilyFacts, now: number): boolean 
     if (!Number.isFinite(target)) return false;
     return c.op === "gte" ? value >= target : c.op === "lte" ? value <= target : value === target;
   }
-  const actual = String((c.field === "classification" ? face.classification : face[c.field as "family"]) ?? "").toLowerCase();
+  const actual = String(
+    (c.field === "classification"
+      ? (face.traits?.category ?? face.classification)
+      : c.field === "subclass"
+        ? face.traits?.subclass
+        : face[c.field as "family"]) ?? "",
+  ).toLowerCase();
   const expected = c.value.trim().toLowerCase();
   switch (c.op) {
     case "contains":

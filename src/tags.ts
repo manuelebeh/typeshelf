@@ -42,7 +42,8 @@ export function editTag(
   title: string,
   initial: TagDraft,
   count: (rule: Rule) => number,
-  classes: Record<string, string>,
+  /** The values a field of the enum kind can take. */
+  choices: (field: Field) => Record<string, string>,
 ): Promise<TagDraft | null> {
   const dialog = byId<HTMLDialogElement>("tag-dialog");
   const name = byId<HTMLInputElement>("tag-name");
@@ -108,7 +109,7 @@ export function editTag(
           const select = el(
             "select",
             {},
-            Object.entries(classes).map(([key, label]) => el("option", { value: key, textContent: label, selected: key === c.value })),
+            Object.entries(choices(c.field)).map(([key, label]) => el("option", { value: key, textContent: label, selected: key === c.value })),
           );
           select.onchange = () => {
             c.value = select.value;

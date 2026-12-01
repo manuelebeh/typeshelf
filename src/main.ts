@@ -22,6 +22,7 @@ import {
   type GoogleSort,
 } from "./google";
 import {
+  categoryOf,
   emptyFilter,
   filterCount as countFilters,
   matchesSearch,
@@ -30,6 +31,10 @@ import {
   passesFilter,
   sameRange,
   serializeQuery,
+  SET_FILTERS,
+  STYLES_PRESETS,
+  STYLES_SCALE,
+  SUBCLASSES,
   WEIGHT_PRESETS,
   WEIGHT_SCALE,
   WIDTH_PRESETS,
@@ -37,6 +42,7 @@ import {
   type Filter,
   type Query,
   type Range,
+  type SetFilter,
 } from "./filters";
 import { closestFace, oneLine, designCSS, designLines, frameMode, frameModes, MAX_LINES, type FrameMode } from "./design";
 import { hydrateIcons, icon } from "./icons";
@@ -64,6 +70,8 @@ interface Family {
   starred: boolean;
   variable: boolean;
   classification: string;
+  /** The finer class of the representative style, when it could be told. */
+  subclass: string | null;
   /** The latest import among its styles. */
   addedAt: number;
   /** See `searchText`. */
@@ -85,6 +93,51 @@ const classLabels = (): Record<string, string> => ({
   display: t("Display"),
   symbol: t("Symbols & icons"),
   other: t("Other"),
+});
+
+const subclassLabels = (): Record<string, string> => ({
+  didone: t("Didone"),
+  transitional: t("Transitional"),
+  oldstyle: t("Oldstyle"),
+  geometric: t("Geometric"),
+  humanist: t("Humanist"),
+  "neo-grotesque": t("Neo-grotesque"),
+  formal: t("Formal"),
+  calligraphic: t("Calligraphic"),
+  handwritten: t("Handwritten"),
+  blackletter: t("Blackletter"),
+  ornamental: t("Ornamental"),
+  distressed: t("Distressed"),
+});
+
+const levelLabels = (): Record<string, string> => ({ low: t("Low"), regular: t("Regular"), high: t("High") });
+const figureLabels = (): Record<string, string> => ({ lining: t("Lining"), oldstyle: t("Old-style"), tabular: t("Tabular") });
+const slantLabels = (): Record<string, string> => ({ upright: t("Upright"), italic: t("Italic"), backslant: t("Backslant") });
+const technologyLabels = (): Record<string, string> => ({ truetype: "TrueType", cff: "CFF", cff2: "CFF2" });
+const formatLabels = (): Record<string, string> => ({ ttf: "TTF", otf: "OTF", ttc: "TTC", otc: "OTC" });
+const scriptLabels = (): Record<string, string> => ({
+  latin: t("Latin"),
+  greek: t("Greek"),
+  cyrillic: t("Cyrillic"),
+  arabic: t("Arabic"),
+  hebrew: t("Hebrew"),
+  devanagari: t("Devanagari"),
+  bengali: t("Bengali"),
+  gujarati: t("Gujarati"),
+  gurmukhi: t("Gurmukhi"),
+  odia: t("Odia"),
+  tamil: t("Tamil"),
+  telugu: t("Telugu"),
+  kannada: t("Kannada"),
+  malayalam: t("Malayalam"),
+  sinhala: t("Sinhala"),
+  thai: t("Thai"),
+  lao: t("Lao"),
+  georgian: t("Georgian"),
+  armenian: t("Armenian"),
+  han: t("Han (Chinese)"),
+  kana: t("Kana (Japanese)"),
+  hangul: t("Hangul (Korean)"),
 });
 
 const sortLabels = (): Record<Sort, string> => ({
@@ -156,6 +209,9 @@ const state = {
   /** Every OpenType tag found, with the number of families offering it. */
   featureCounts: new Map<string, number>(),
   allFeatures: false,
+  /** Families having each script, format, technology ("script:latin"…) or fine class ("sub:didone"). */
+  traitCounts: new Map<string, number>(),
+  allScripts: false,
   sort: "name" as Sort,
   expanded: new Set<string>(),
   previewText: "",
@@ -455,7 +511,8 @@ function indexFamilies() {
         paths: [...new Set(faces.filter((f) => f.available).map((f) => f.path))],
         starred: faces.some((f) => f.starred),
         variable: faces.some((f) => f.variable),
-        classification: rep.classification,
+        classification: categoryOf(rep),
+        subclass: rep.traits?.subclass ?? null,
         addedAt: faces.reduce((latest, f) => Math.max(latest, f.addedAt), 0),
         search: familySearch(name, faces),
       };
@@ -467,6 +524,19 @@ function indexFamilies() {
     for (const tag of new Set(fam.faces.flatMap((f) => f.features))) {
       state.featureCounts.set(tag, (state.featureCounts.get(tag) ?? 0) + 1);
     }
+  }
+  state.traitCounts = new Map();
+  for (const fam of state.families) {
+    const seen = new Set<string>();
+    for (const face of fam.faces) {
+      const measured = face.traits;
+      if (!measured) continue;
+      measured.scripts.forEach((script) => seen.add(`script:${script}`));
+      seen.add(`format:${measured.format}`);
+      seen.add(`tech:${measured.technology}`);
+    }
+    if (fam.subclass) seen.add(`sub:${fam.subclass}`);
+    for (const key of seen) state.traitCounts.set(key, (state.traitCounts.get(key) ?? 0) + 1);
   }
   if (state.selected && !state.selected.startsWith("g:") && !familyByKey(state.selected)) state.selected = null;
   prunePicked(familiesByKey.keys());
@@ -533,6 +603,7 @@ function matches(family: Family, key: string): boolean {
       return !family.system && family.addedAt > Date.now() / 1000 - 30 * 86400;
   }
   if (key.startsWith("class:")) return family.classification === key.slice(6);
+  if (key.startsWith("sub:")) return family.subclass === key.slice(4);
   if (key.startsWith("col:")) {
     const members = collectionMembers.get(key.slice(4));
     return !!members && family.faces.some((f) => members.has(f.id));
@@ -583,7 +654,8 @@ const isGoogle = () => state.sidebar === "google";
 
 const filterCount = (): number => (isGoogle() ? googleFilterCount(state.googleFilter) : countFilters(state.filter));
 
-const passes = (fam: Family, filter: Filter) => passesFilter(filter, fam, (status) => matches(fam, status));
+const passes = (fam: Family, filter: Filter) =>
+  passesFilter(filter, fam, (status) => matches(fam, status), (id) => hasTag(fam, id));
 
 /** In what the sidebar shows: with several items ticked, in any of them. */
 const inSidebar = (fam: Family) =>
@@ -959,6 +1031,7 @@ function sidebarTitle(): string {
   };
   if (fixed[key]) return fixed[key];
   if (key.startsWith("class:")) return classLabels()[key.slice(6)] ?? t("Classification");
+  if (key.startsWith("sub:")) return subclassLabels()[key.slice(4)] ?? t("Classification");
   if (key.startsWith("tag:")) return state.lib?.tags.find((t) => t.id === key.slice(4))?.name ?? t("Tag");
   if (key.startsWith("set:")) return smartSet(key.slice(4))?.name ?? t("Smart set");
   return state.lib?.collections.find((c) => c.id === key.slice(4))?.name ?? t("Collection");
@@ -1138,7 +1211,7 @@ async function newTag(smart: boolean, families: Family[] = [], parent: string | 
     smart ? (parent ? t("New smart subtag") : t("New smart tag")) : parent ? t("New subtag") : t("New tag"),
     { name: "", color: "blue", rule: smart ? { match: "all", conditions: [] } : null },
     countRule,
-    classLabels(),
+    (field) => (field === "subclass" ? subclassLabels() : classLabels()),
   );
   if (!draft) return;
   const id = await run(api.createTag(draft.name, draft.color, draft.rule && JSON.stringify(draft.rule)));
@@ -1160,7 +1233,7 @@ async function editExistingTag(tag: Tag) {
     tag.rule !== null ? t("Edit smart tag") : t("Edit tag"),
     { name: tag.name, color: tag.color, rule: tag.rule !== null ? (parseRule(tag.rule) ?? { match: "all", conditions: [] }) : null },
     countRule,
-    classLabels(),
+    (field) => (field === "subclass" ? subclassLabels() : classLabels()),
   );
   if (draft) await run(api.updateTag(tag.id, draft.name, draft.color, draft.rule && JSON.stringify(draft.rule)));
 }
@@ -1455,8 +1528,8 @@ function renderSidebar() {
     if (key === "google") return state.google ? googleBase().length : state.googleLoading ? "…" : "";
     return state.systemLoading && (key === "system" || key === "all") ? "…" : countOf(key);
   };
-  const item = (key: string, label: string, glyph: string, extra = "") =>
-    `<button class="nav-item${state.sidebar === key || state.navPicked.has(key) ? " selected" : ""}" data-nav="${esc(key)}" ${extra}>
+  const item = (key: string, label: string, glyph: string, extra = "", cls = "") =>
+    `<button class="nav-item${cls ? ` ${cls}` : ""}${state.sidebar === key || state.navPicked.has(key) ? " selected" : ""}" data-nav="${esc(key)}" ${extra}>
        ${glyph}<span class="nav-label">${esc(label)}</span>
        <span class="badge">${count(key)}</span>
      </button>`;
@@ -1464,7 +1537,14 @@ function renderSidebar() {
 
   const classes = Object.entries(classLabels())
     .filter(([k]) => countOf(`class:${k}`))
-    .map(([k, label]) => item(`class:${k}`, label, icon("shapes")))
+    .map(
+      ([k, label]) =>
+        item(`class:${k}`, label, icon("shapes")) +
+        (SUBCLASSES[k] ?? [])
+          .filter((sub) => countOf(`sub:${sub}`))
+          .map((sub) => item(`sub:${sub}`, subclassLabels()[sub], "", "", "nav-sub"))
+          .join(""),
+    )
     .join("");
 
   // What is being shown is never hidden inside a closed one.
@@ -1558,6 +1638,7 @@ function renderFilterBar() {
         .map(([k, l]) => chip("class", k, l, f.classes.has(k)))
         .join("")}
     </div>
+    ${subclassGroup(chip)}
     <div class="filter-group"><span class="filter-label">${t("Properties")}</span>
       ${chip("variable", "1", t("Variable fonts"), f.variable)}
       ${chip("mono", "1", t("Monospaced"), f.mono)}
@@ -1573,18 +1654,21 @@ function renderFilterBar() {
       ["normal", t("Normal")],
       ["wide", t("Wide")],
     ])}
+    ${traitGroups(chip)}
     ${featureGroup(chip)}
     ${canSaveSmartSet() ? `<button type="button" class="filter-chip" data-filter="save">${t("Save as smart set…")}</button>` : ""}
     ${n ? `<button type="button" class="link" data-filter="reset">${t("Reset")}</button>` : ""}`;
 }
 
-type RangeName = "weight" | "width";
+type RangeName = "weight" | "width" | "styles";
 
-const rangePresets: Record<RangeName, Record<string, Range>> = { weight: WEIGHT_PRESETS, width: WIDTH_PRESETS };
+const rangePresets: Record<RangeName, Record<string, Range>> = { weight: WEIGHT_PRESETS, width: WIDTH_PRESETS, styles: STYLES_PRESETS };
+const rangeScales: Record<RangeName, Range> = { weight: WEIGHT_SCALE, width: WIDTH_SCALE, styles: STYLES_SCALE };
 
 function rangeText(name: RangeName, value: Range): string {
-  if (sameRange(value, name === "weight" ? WEIGHT_SCALE : WIDTH_SCALE)) return t("All");
-  const [from, to] = value.map((v) => (name === "width" ? `${WIDTH_PERCENT[v - 1]}%` : String(v)));
+  if (sameRange(value, rangeScales[name])) return t("All");
+  const shown = (v: number) => (name === "width" ? `${WIDTH_PERCENT[v - 1]}%` : name === "styles" && v === STYLES_SCALE[1] ? `${v}+` : String(v));
+  const [from, to] = value.map(shown);
   return from === to ? from : `${from} – ${to}`;
 }
 
@@ -1607,6 +1691,58 @@ const rangeStyle = (value: Range, [min, max]: Range) =>
   `--from:${((value[0] - min) / (max - min)) * 100}%;--to:${((value[1] - min) / (max - min)) * 100}%`;
 
 const FEATURES_SHOWN = 12;
+const SCRIPTS_SHOWN = 8;
+
+type Chip = (name: string, value: string, label: string, on: boolean, title?: string) => string;
+
+/** Chips of one measured trait; a trait no font has is left out, but a ticked one stays. */
+function traitGroup(chip: Chip, label: string, name: SetFilter, options: Record<string, string>, countKey?: string, order?: string[]) {
+  const wanted = state.filter[name];
+  const entries = Object.entries(options).filter(([value]) => !countKey || state.traitCounts.get(`${countKey}:${value}`) || wanted.has(value));
+  if (order) entries.sort(([a], [b]) => order.indexOf(a) - order.indexOf(b));
+  if (!entries.length) return "";
+  return `<div class="filter-group"><span class="filter-label">${esc(label)}</span>
+    ${entries.map(([value, text]) => chip(name, value, text, wanted.has(value), countKey ? tn(state.traitCounts.get(`${countKey}:${value}`) ?? 0, "{n} family", "{n} families") : "")).join("")}
+  </div>`;
+}
+
+/** The finer classes, only those of the ticked classes when some are ticked. */
+function subclassGroup(chip: Chip) {
+  const classes = state.filter.classes;
+  const options = Object.fromEntries(
+    Object.entries(SUBCLASSES)
+      .filter(([category]) => !classes.size || classes.has(category))
+      .flatMap(([, subs]) => subs.map((sub) => [sub, subclassLabels()[sub]])),
+  );
+  return traitGroup(chip, t("Fine classification"), "subclasses", options, "sub");
+}
+
+/** x-height, contrast, figures, slant, scripts, format, technology, tags and the number of styles. */
+function traitGroups(chip: Chip) {
+  const f = state.filter;
+  const scripts = scriptLabels();
+  const byCount = Object.keys(scripts).sort(
+    (a, b) => (state.traitCounts.get(`script:${b}`) ?? 0) - (state.traitCounts.get(`script:${a}`) ?? 0) || a.localeCompare(b),
+  );
+  const present = byCount.filter((s) => state.traitCounts.get(`script:${s}`) || f.scripts.has(s));
+  const shown = state.allScripts ? present : present.filter((s, i) => i < SCRIPTS_SHOWN || f.scripts.has(s));
+  const scriptChips = Object.fromEntries(shown.map((s) => [s, scripts[s]]));
+  const tags = Object.fromEntries((state.lib?.tags ?? []).map((tag) => [tag.id, tag.name]));
+  return `${traitGroup(chip, t("x-height"), "xHeight", levelLabels())}
+    ${traitGroup(chip, t("Contrast"), "contrast", levelLabels())}
+    ${traitGroup(chip, t("Figures"), "figures", figureLabels())}
+    ${traitGroup(chip, t("Slant"), "slant", slantLabels())}
+    ${traitGroup(chip, t("Writing system"), "scripts", scriptChips, "script", shown)}
+    ${present.length > SCRIPTS_SHOWN ? `<button type="button" class="link" data-filter="allScripts">${state.allScripts ? t("Fewer") : t("More scripts…")}</button>` : ""}
+    ${traitGroup(chip, t("Format"), "formats", formatLabels(), "format")}
+    ${traitGroup(chip, t("Technology"), "technologies", technologyLabels(), "tech")}
+    ${rangeGroup("styles", t("Styles"), f.styles, STYLES_SCALE, 1, [
+      ["single", t("One style")],
+      ["few", t("2–6")],
+      ["many", t("7 or more")],
+    ])}
+    ${traitGroup(chip, t("Tags"), "tags", tags)}`;
+}
 
 /** Features a designer picks come first; the layout plumbing most fonts carry comes last. */
 function featureGroup(chip: (name: string, value: string, label: string, on: boolean, title?: string) => string) {
@@ -1640,7 +1776,7 @@ function applyRange(input: HTMLInputElement) {
   value[other] = end === 0 ? Math.max(value[0], value[1]) : Math.min(value[0], value[1]);
   const group = input.parentElement!;
   group.querySelector<HTMLInputElement>(`[data-end="${other}"]`)!.value = String(value[other]);
-  group.setAttribute("style", rangeStyle(value, name === "weight" ? WEIGHT_SCALE : WIDTH_SCALE));
+  group.setAttribute("style", rangeStyle(value, rangeScales[name]));
   $(`[data-range-value="${name}"]`).textContent = rangeText(name, value);
 }
 
@@ -1689,10 +1825,15 @@ function drawList() {
   const families = visibleFamilies();
   prunePicked(families.map((f) => f.key));
   $("#list-title").textContent = sidebarTitle();
+  // With a filter or a search, say how many of the families in view are left.
+  const narrowed = filterCount() > 0 || state.search.trim() !== "";
+  const inView = narrowed ? state.families.filter(inSidebar).length : families.length;
   $("#list-subtitle").textContent =
     state.systemLoading && (state.sidebar === "all" || state.sidebar === "system")
       ? t("reading installed fonts…")
-      : tn(families.length, "{n} family", "{n} families") + (filterCount() ? ` ${t("(filtered)")}` : "");
+      : narrowed
+        ? tn(inView, "{n} of {total} family", "{n} of {total} families", { n: families.length, total: inView })
+        : tn(families.length, "{n} family", "{n} families");
   const list = $("#family-list");
   list.style.setProperty("--preview-size", `${state.previewSize}px`);
   list.classList.toggle("rows", settings.view === "rows");
@@ -3445,12 +3586,17 @@ function applyFilter(name: string, value: string) {
   else if (name === "source") f.source = value as typeof f.source;
   else if (name === "class") f.classes.has(value) ? f.classes.delete(value) : f.classes.add(value);
   else if (name === "variable" || name === "mono" || name === "italic") f[name] = !f[name];
-  else if (name === "weight" || name === "width") {
+  else if (name === "weight" || name === "width" || name === "styles") {
     // A preset clicked again goes back to the whole scale.
     const preset = rangePresets[name][value];
-    f[name] = sameRange(f[name], preset) ? [...(name === "weight" ? WEIGHT_SCALE : WIDTH_SCALE)] : [...preset];
+    f[name] = sameRange(f[name], preset) ? [...rangeScales[name]] : [...preset];
   } else if (name === "feature") f.features.has(value) ? f.features.delete(value) : f.features.add(value);
   else if (name === "allFeatures") state.allFeatures = !state.allFeatures;
+  else if (name === "allScripts") state.allScripts = !state.allScripts;
+  else if ((SET_FILTERS as readonly string[]).includes(name)) {
+    const wanted = f[name as SetFilter];
+    wanted.has(value) ? wanted.delete(value) : wanted.add(value);
+  }
   renderList();
 }
 

@@ -233,6 +233,7 @@ body.resizing { cursor: col-resize; user-select: none; }
   text-align: left;
   color: var(--text);
 }
+.nav-item.nav-sub { padding-left: 34px; color: var(--text-2); }
 .nav-item[data-collection], .nav-item[data-tag] { padding-left: calc(10px + var(--depth, 0) * 14px); }
 .fold { width: 12px; flex: none; display: grid; place-items: center; margin-right: -4px; color: var(--muted); border-radius: 4px; }
 .fold:hover { color: var(--text); background: var(--hover); }

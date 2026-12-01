@@ -538,6 +538,7 @@ fn face_from_row(r: &Row) -> rusqlite::Result<Face> {
         added_at: r.get("added_at")?,
         available: true,
         imported_on: r.get("imported_on")?,
+        traits: None,
         versions: Vec::new(),
     })
 }
