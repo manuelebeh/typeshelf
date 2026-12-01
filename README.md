@@ -77,7 +77,7 @@ npm run tauri dev
 npm run tauri build
 ```
 
-A tag such as `v0.1.0` builds every system on GitHub Actions and leaves a draft release (`.github/workflows/release.yml`). The tag must match the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`.
+A tag such as `v0.1.0` builds every system on GitHub Actions and leaves a draft release (`.github/workflows/release.yml`). The tag must match the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`. The manifests of the plugins (`plugins/*/manifest.json`, `plugins/*/CSXS/manifest.xml`, the Sketch one) carry the same version, and a test fails when they differ.
 
 The workflow signs what it can sign, according to the secrets of its `release` environment (listed at the top of the file): macOS with a Developer ID certificate, Windows through SignPath ([.signpath](.signpath/README.md)), and every installer for automatic updates. For the updates, generate a key once with `npx tauri signer generate -w typeshelf.key`, put its public half in `plugins.updater.pubkey` of `src-tauri/tauri.conf.json`, and keep the private half safe: without it, no installed copy can update again. A local `npm run tauri build` needs none of this; add `--config src-tauri/tauri.updater.conf.json` and the key in `TAURI_SIGNING_PRIVATE_KEY` to produce the update files. Once the draft release is published, `latest.json` makes the app offer it.
 

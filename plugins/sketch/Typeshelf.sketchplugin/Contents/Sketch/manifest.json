@@ -3,7 +3,7 @@
   "description": "Activates the fonts open documents are missing, and applies the ones chosen in Typeshelf.",
   "author": "Typeshelf",
   "identifier": "dev.typeshelf.sketch",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "compatibleVersion": "53",
   "disableCocoaScriptPreprocessor": true,
   "commands": [
