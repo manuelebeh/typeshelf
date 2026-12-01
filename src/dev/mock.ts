@@ -150,6 +150,14 @@ function details(id: string): FaceDetails {
           { tag: "wdth", name: "Width", min: 0.62, default: 1, max: 1.3 },
         ]
       : [],
+    instances: f.variable
+      ? [
+          { name: "Light", values: [["wght", 0.6], ["wdth", 1]] },
+          { name: "Regular", values: [["wght", 1], ["wdth", 1]] },
+          { name: "Bold", values: [["wght", 2], ["wdth", 1]] },
+          { name: "Bold Condensed", values: [["wght", 2], ["wdth", 0.7]] },
+        ]
+      : [],
     format: "TrueType",
     fileSize: 120_000,
     license: "Demo license: free to use in this demonstration.",

@@ -1,6 +1,6 @@
 //! Font file parsing (portable: relies on ttf-parser, not on the OS font stack).
 
-use crate::model::{Axis, Face, FaceDetails, FaceMetrics};
+use crate::model::{Axis, Face, FaceDetails, FaceMetrics, Instance};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -194,6 +194,44 @@ fn vertical_metrics(face: &ttf_parser::Face) -> FaceMetrics {
     }
 }
 
+/// The named instances of a variable font, read from `fvar` (ttf-parser only exposes its axes).
+fn instances(face: &ttf_parser::Face) -> Vec<Instance> {
+    let Some(fvar) = face.raw_face().table(ttf_parser::Tag::from_bytes(b"fvar")) else {
+        return Vec::new();
+    };
+    let u16_at = |at: usize| fvar.get(at..at + 2).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize);
+    let (Some(axes_at), Some(axis_count), Some(axis_size), Some(count), Some(size)) =
+        (u16_at(4), u16_at(8), u16_at(10), u16_at(12), u16_at(14))
+    else {
+        return Vec::new();
+    };
+    // Axis records start with their tag, instance records with a name id and flags, then one 16.16 value per axis.
+    let tags: Vec<String> = (0..axis_count)
+        .filter_map(|i| fvar.get(axes_at + i * axis_size..axes_at + i * axis_size + 4))
+        .map(|t| String::from_utf8_lossy(t).into_owned())
+        .collect();
+    if tags.len() != axis_count {
+        return Vec::new();
+    }
+    let first = axes_at + axis_count * axis_size;
+    (0..count)
+        .filter_map(|i| {
+            let at = first + i * size;
+            let record = fvar.get(at..at + 4 + axis_count * 4)?;
+            let name = name(face, &[u16::from_be_bytes([record[0], record[1]])])?;
+            let values = tags
+                .iter()
+                .enumerate()
+                .map(|(k, tag)| {
+                    let v = &record[4 + k * 4..8 + k * 4];
+                    (tag.clone(), i32::from_be_bytes([v[0], v[1], v[2], v[3]]) as f32 / 65536.0)
+                })
+                .collect();
+            Some(Instance { name, values })
+        })
+        .collect()
+}
+
 /// Character map, OpenType features and variation axes for the detail panel.
 pub fn details(path: &Path, index: u32) -> Result<FaceDetails, String> {
     let data = map(path)?;
@@ -243,6 +281,7 @@ pub fn details(path: &Path, index: u32) -> Result<FaceDetails, String> {
         characters_truncated: truncated,
         features: feature_tags(&face),
         axes,
+        instances: instances(&face),
         metrics: vertical_metrics(&face),
         format: format.into(),
         file_size: data.len() as u64,
@@ -442,6 +481,25 @@ mod tests {
 
     fn system_font(candidates: &[&str]) -> Option<PathBuf> {
         candidates.iter().map(PathBuf::from).find(|p| p.exists())
+    }
+
+    #[test]
+    fn reads_named_instances_of_a_variable_font() {
+        let Some(path) = system_font(&["/System/Library/Fonts/SFNS.ttf", "C:\\Windows\\Fonts\\segoeui.ttf"]) else {
+            return;
+        };
+        let details = details(&path, 0).unwrap();
+        if details.axes.is_empty() {
+            return;
+        }
+        assert!(!details.instances.is_empty());
+        for inst in &details.instances {
+            assert!(!inst.name.is_empty());
+            for axis in details.axes.iter() {
+                let (_, v) = inst.values.iter().find(|(tag, _)| *tag == axis.tag).expect("a value for every axis");
+                assert!(*v >= axis.min && *v <= axis.max, "{} {} out of range", inst.name, axis.tag);
+            }
+        }
     }
 
     #[test]

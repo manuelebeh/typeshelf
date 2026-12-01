@@ -3,7 +3,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { COMPARE_COLORS, COMPARE_MAX, compareSvgs, metricsTable, type Compared, type CompareMode } from "./compare";
-import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type FaceDetails, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Collection, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type DocumentReport, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
+import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type FaceDetails, type Instance, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Collection, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type DocumentReport, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
 import {
   categoryLabel,
   classOf,
@@ -2980,6 +2980,13 @@ function renderTab(fam: Family, face: Face): string {
       const settingsCSS = details.axes.map((a) => `'${cssTag(a.tag)}' ${state.axes.get(a.tag) ?? a.default}`).join(", ");
       return `
         <div class="feature-preview" style="font-family:${font};font-size:${Math.max(state.previewSize, 36)}px;font-variation-settings:${settingsCSS}">${text}</div>
+        ${
+          details.instances.length
+            ? `<div class="instances">${details.instances
+                .map((inst, i) => `<button type="button" class="instance${instanceOn(details, inst) ? " on" : ""}" data-action="instance" data-index="${i}">${esc(inst.name)}</button>`)
+                .join("")}</div>`
+            : ""
+        }
         <div class="axes">
           ${details.axes
             .map((a) => {
@@ -2993,6 +3000,14 @@ function renderTab(fam: Family, face: Face): string {
         </div>`;
     }
   }
+}
+
+/** Whether the sliders are on a named instance (axes left alone are at their default). */
+function instanceOn(details: FaceDetails, inst: Instance): boolean {
+  return details.axes.every((a) => {
+    const want = inst.values.find(([tag]) => tag === a.tag)?.[1] ?? a.default;
+    return Math.abs((state.axes.get(a.tag) ?? a.default) - want) < 0.01;
+  });
 }
 
 /** The versions of a font the library keeps, the default one first. */
@@ -3735,6 +3750,14 @@ function wire() {
         return void revealItemInDir(actionEl.dataset.path!).catch((err) => toast(String(err), true));
       case "copy-char":
         return copyChar(actionEl.dataset.cp);
+      case "instance": {
+        const details = state.details.get(currentFace(fam).id);
+        const inst = details?.instances[+actionEl.dataset.index!];
+        if (!details || !inst) return;
+        state.axes.clear();
+        for (const [tag, value] of inst.values) if (details.axes.some((a) => a.tag === tag)) state.axes.set(tag, value);
+        return renderDetail();
+      }
       case "reset-axes":
         state.axes.clear();
         return renderDetail();

@@ -209,6 +209,14 @@ pub struct Axis {
     pub max: f32,
 }
 
+/// A named point of a variable font ("Bold Condensed"): a value for each axis.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Instance {
+    pub name: String,
+    pub values: Vec<(String, f32)>,
+}
+
 /// Vertical measures of a style, in font units (`units_per_em` to the em).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -228,6 +236,7 @@ pub struct FaceDetails {
     pub characters_truncated: bool,
     pub features: Vec<String>,
     pub axes: Vec<Axis>,
+    pub instances: Vec<Instance>,
     pub metrics: FaceMetrics,
     pub format: String,
     pub file_size: u64,

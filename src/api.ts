@@ -139,11 +139,18 @@ export interface FaceMetrics {
   xHeight: number;
 }
 
+/** A named point of a variable font: a value for each axis tag. */
+export interface Instance {
+  name: string;
+  values: [string, number][];
+}
+
 export interface FaceDetails {
   characters: number[];
   charactersTruncated: boolean;
   features: string[];
   axes: Axis[];
+  instances: Instance[];
   metrics: FaceMetrics;
   format: string;
   fileSize: number;
