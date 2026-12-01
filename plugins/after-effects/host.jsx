@@ -2,7 +2,8 @@
  * ExtendScript side of the Typeshelf panel for After Effects.
  *
  * typeshelfDocumentFonts() returns the project name on the first line, then one line per font:
- * "1<TAB>PostScriptName" when After Effects has the font, "0<TAB>…" when it substitutes it.
+ * "1<TAB>PostScriptName" when After Effects has the font, "0<TAB>…" when it substitutes it,
+ * followed by "<TAB>version" for the fonts After Effects has.
  * After Effects 24.5 and later list the fonts of a project (project.usedFonts) and flag the
  * ones it lacks (FontObject.isSubstitute). Older versions only give the font name of each text
  * layer ("?"), and Typeshelf asks the operating system.
@@ -29,10 +30,10 @@ function typeshelfDocumentFonts() {
   var lines = [typeshelfProjectName()];
   var seen = {};
 
-  function add(flag, name) {
+  function add(flag, name, version) {
     if (name && !seen[name]) {
       seen[name] = true;
-      lines.push(flag + "\t" + name);
+      lines.push(flag + "\t" + name + (version ? "\t" + String(version).replace(/[\t\r\n]+/g, " ") : ""));
     }
   }
 
@@ -46,7 +47,14 @@ function typeshelfDocumentFonts() {
   if (used) {
     for (var i = 0; i < used.length; i++) {
       var font = used[i].font;
-      add(font.isSubstitute ? "0" : "1", font.postScriptName);
+      var version = "";
+      try {
+        // A substitute's version is not the one the project was made with.
+        if (!font.isSubstitute) version = font.version;
+      } catch (e) {
+        version = "";
+      }
+      add(font.isSubstitute ? "0" : "1", font.postScriptName, version);
     }
     return lines.join("\n");
   }

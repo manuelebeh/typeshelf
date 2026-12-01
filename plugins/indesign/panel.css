@@ -32,7 +32,7 @@ body {
 .fonts li { display: flex; align-items: center; gap: 6px; padding: 5px 0; border-bottom: 1px solid var(--ts-line); }
 .fonts .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip { flex: none; font-size: 10.5px; padding: 1px 6px; border-radius: 9px; background: var(--ts-field); color: var(--ts-muted); }
-.chip.missing { color: var(--ts-orange); }
+.chip.missing, .chip.other { color: var(--ts-orange); }
 .chip.activated, .chip.google { color: var(--ts-green); }
 .chip.unavailable, .chip.error { color: var(--ts-red); }
 .chip.unknown { font-style: italic; }

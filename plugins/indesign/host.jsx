@@ -3,7 +3,8 @@
  *
  * typeshelfDocumentFonts() returns the document name on the first line, then one line per font:
  * "1<TAB>PostScriptName" when InDesign has the font, "0<TAB>…" when it is missing or substituted,
- * "?<TAB>…" for anything else (Typeshelf then asks the operating system).
+ * "?<TAB>…" for anything else (Typeshelf then asks the operating system). A third column gives
+ * the version, when InDesign knows it.
  *
  * InDesign lists every font of a document in Document.fonts, including the missing ones, with a
  * status (FontStatus): that is exactly what a panel needs, whatever the document was last saved with.
@@ -24,7 +25,14 @@ function typeshelfDocumentFonts() {
       var flag = "?";
       if (status === FontStatus.INSTALLED) flag = "1";
       else if (status === FontStatus.NOT_AVAILABLE || status === FontStatus.SUBSTITUTED) flag = "0";
-      lines.push(flag + "\t" + name);
+      var version = "";
+      try {
+        // A missing font only has what the document remembers of it, if anything.
+        version = String(font.version || "").replace(/[\t\r\n]+/g, " ");
+      } catch (e) {
+        version = "";
+      }
+      lines.push(flag + "\t" + name + (version ? "\t" + version : ""));
     } catch (e) {
       /* unreadable font: skipped */
     }

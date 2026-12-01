@@ -161,13 +161,28 @@ function check(document, manual) {
   var missing = names.filter(function (name) {
     return !usable(name);
   });
+  var title = documentName(document);
+  // Typeshelf shows the fonts of the document; activating comes after, so it adds to the list.
+  var report = function (then) {
+    if (!names.length) return then();
+    var fonts = names.slice(0, 500).map(function (name) {
+      return { name: name, installed: usable(name) };
+    });
+    request("POST", "/v1/fonts/status", { document: title, fonts: fonts }, then, 3);
+  };
   if (!missing.length) {
+    report(function () {});
     if (manual) say(names.length ? t("All the fonts of the document are available.") : t("This document uses no fonts."));
     return;
   }
   say(t(missing.length > 1 ? "Activating {n} fonts…" : "Activating {n} font…", { n: missing.length }));
-  var body = { fonts: missing, scope: pref("persistent") ? "persistent" : "temporary", google: pref("google") };
-  request("POST", "/v1/fonts/activate", body, function (error, res) {
+  var body = { fonts: missing, document: title, scope: pref("persistent") ? "persistent" : "temporary", google: pref("google") };
+  var activate = function (done) {
+    report(function () {
+      request("POST", "/v1/fonts/activate", body, done);
+    });
+  };
+  activate(function (error, res) {
     if (error) {
       say(error);
       return;
