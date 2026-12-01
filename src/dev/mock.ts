@@ -79,6 +79,7 @@ const tagMembership: Record<string, string[]> = { "default-tag-0": [faces[6].id]
 const activation: Record<string, Scope> = { [faces[3].path]: "persistent", [faces[4].path]: "temporary" };
 
 const smartSets: SmartSet[] = [];
+const notes: Record<string, string> = {};
 
 const familyFaces = (families: string[]) => faces.filter((f) => families.includes(f.family));
 
@@ -253,9 +254,9 @@ const libraries: LibraryInfo[] = [
   { id: "studio", name: "Studio Shared", path: "/Users/demo/Dropbox/Studio Shared.typeshelf", current: false, connected: true },
 ];
 const viewOnly = new Set<string>();
-const shelves = new Map<string, Pick<Library, "faces" | "collections" | "membership" | "tags" | "tagMembership" | "smartSets">>([
-  ["main", { faces, collections, membership, tags, tagMembership, smartSets }],
-  ["studio", { faces: faces.slice(), collections, membership, tags, tagMembership, smartSets }],
+const shelves = new Map<string, Pick<Library, "faces" | "collections" | "membership" | "tags" | "tagMembership" | "smartSets" | "notes">>([
+  ["main", { faces, collections, membership, tags, tagMembership, smartSets, notes }],
+  ["studio", { faces: faces.slice(), collections, membership, tags, tagMembership, smartSets, notes: {} }],
 ]);
 const show = (id: string) => libraries.forEach((l) => (l.current = l.id === id));
 
@@ -323,7 +324,7 @@ const commands: Record<string, (a: any) => unknown> = {
   create_library: ({ path }: { path: string }) => {
     const name = path.replace(/^.*\//, "").replace(/\.typeshelf$/, "");
     const id = `lib${libraries.length + 1}`;
-    shelves.set(id, { faces: [], collections: [], membership: {}, tags: [], tagMembership: {}, smartSets: [] });
+    shelves.set(id, { faces: [], collections: [], membership: {}, tags: [], tagMembership: {}, smartSets: [], notes: {} });
     libraries.push({ id, name, path, current: false, connected: true });
     show(id);
   },
@@ -370,6 +371,11 @@ const commands: Record<string, (a: any) => unknown> = {
   },
   set_starred: ({ family, starred }: { family: string; starred: boolean }) =>
     familyFaces([family]).forEach((f) => (f.starred = starred)),
+  set_note: ({ family, note }: { family: string; note: string }) => {
+    const shelf = shelves.get(libraries.find((l) => l.current)!.id)!;
+    if (note.trim()) shelf.notes[family] = note.trim();
+    else delete shelf.notes[family];
+  },
   create_collection: ({ name }: { name: string }) => {
     const id = `c${collections.length + 1}`;
     collections.push({ id, name, createdAt: 0 });

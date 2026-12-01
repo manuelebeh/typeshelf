@@ -517,4 +517,6 @@ export const fr: Record<string, string> = {
   "Remove this version of {name}? Its file goes to the Trash if it is in the library and nothing else uses it.": "Retirer cette version de {name} ? Son fichier va à la Corbeille s'il est dans la bibliothèque et que rien d'autre ne l'utilise.",
   "Kept version": "Version gardée",
   "Documents": "Documents",
+  "Note": "Note",
+  "Add a note…": "Ajouter une note…",
 };

@@ -846,6 +846,12 @@ button.link:hover { background: transparent; text-decoration: underline; }
 .status-line { display: flex; align-items: center; gap: 8px; min-height: 30px; font-size: 12.5px; color: var(--text-2); }
 .status-line .star { opacity: 1; font-size: 16px; }
 .detail-tags { margin: 10px 0 4px; }
+.note {
+  display: block; width: 100%; box-sizing: border-box; margin: 6px 0 4px; padding: 6px 8px;
+  font: inherit; font-size: 12.5px; color: var(--text); background: transparent;
+  border: 1px solid var(--line); border-radius: 8px; resize: vertical; max-height: 160px;
+  -webkit-user-select: text; user-select: text;
+}
 .tabs { overflow-x: auto; scrollbar-width: none; }
 .tabs::-webkit-scrollbar { display: none; }
 .tabs button { white-space: nowrap; font-size: 12.5px; }

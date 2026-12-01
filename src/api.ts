@@ -103,6 +103,8 @@ export interface Library {
   tags: Tag[];
   tagMembership: Record<string, string[]>;
   smartSets: SmartSet[];
+  /** family name → note */
+  notes: Record<string, string>;
   activation: Record<string, Scope>;
   fontsDir: string;
 }
@@ -308,6 +310,7 @@ export const api = {
   removeFamilies: (families: string[]) => invoke<string[]>("remove_families", { families }),
   setActivation: (paths: string[], scope: Scope) => invoke<string[]>("set_activation", { paths, scope }),
   setStarred: (family: string, starred: boolean) => invoke<void>("set_starred", { family, starred }),
+  setNote: (family: string, note: string) => invoke<void>("set_note", { family, note }),
   createCollection: (name: string) => invoke<string>("create_collection", { name }),
   renameCollection: (id: string, name: string) => invoke<void>("rename_collection", { id, name }),
   deleteCollection: (id: string) => invoke<void>("delete_collection", { id }),
