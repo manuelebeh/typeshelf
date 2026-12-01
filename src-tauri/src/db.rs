@@ -55,7 +55,7 @@ const SCHEMA: &str = "
         PRIMARY KEY (face_id, path, face_index)
     );
     CREATE INDEX face_version_path ON face_version(path);
-    CREATE TABLE collection (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL);
+    CREATE TABLE collection (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL, parent TEXT);
     CREATE TABLE collection_face (
         collection_id TEXT NOT NULL REFERENCES collection(id) ON DELETE CASCADE,
         face_id TEXT NOT NULL REFERENCES face(id) ON DELETE CASCADE,
@@ -196,8 +196,19 @@ impl Db {
     // ---- Collections, tags, smart sets ----
 
     pub fn collections(&self) -> R<Vec<Collection>> {
-        let mut stmt = self.conn.prepare("SELECT id, name, created_at FROM collection ORDER BY name COLLATE NOCASE").map_err(err)?;
-        let rows = stmt.query_map([], |r| Ok(Collection { id: r.get(0)?, name: r.get(1)?, created_at: r.get(2)? })).map_err(err)?;
+        // The cache of a library that is not open may be from a build that had no nesting.
+        let nested: bool = self
+            .conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('collection') WHERE name = 'parent')", [], |r| r.get(0))
+            .map_err(err)?;
+        let parent = if nested { "parent" } else { "NULL" };
+        let mut stmt = self
+            .conn
+            .prepare(&format!("SELECT id, name, created_at, {parent} FROM collection ORDER BY name COLLATE NOCASE"))
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([], |r| Ok(Collection { id: r.get(0)?, name: r.get(1)?, created_at: r.get(2)?, parent: r.get(3)? }))
+            .map_err(err)?;
         rows.collect::<Result<_, _>>().map_err(err)
     }
 
@@ -296,7 +307,29 @@ fn apply(tx: &Transaction, op: &Op, here: &Here) -> rusqlite::Result<()> {
         Op::CollectionRename { id, name } => {
             tx.execute("UPDATE collection SET name = ?1 WHERE id = ?2", params![name, id])?;
         }
+        Op::CollectionMove { id, parent } => {
+            // Journals of several computers can disagree: a move that would make a loop, or into a
+            // collection that is gone, changes nothing.
+            let loops: bool = match parent {
+                Some(parent) => tx.query_row(
+                    "WITH RECURSIVE above(id) AS (
+                         SELECT ?1 UNION SELECT c.parent FROM collection c JOIN above ON c.id = above.id WHERE c.parent IS NOT NULL
+                     ) SELECT EXISTS(SELECT 1 FROM above WHERE id = ?2)",
+                    params![parent, id],
+                    |r| r.get(0),
+                )?,
+                None => false,
+            };
+            if !loops {
+                tx.execute(
+                    "UPDATE collection SET parent = ?1 WHERE id = ?2 AND (?1 IS NULL OR EXISTS(SELECT 1 FROM collection WHERE id = ?1))",
+                    params![parent, id],
+                )?;
+            }
+        }
         Op::CollectionDelete { id } => {
+            // What was inside takes the place of the collection.
+            tx.execute("UPDATE collection SET parent = (SELECT parent FROM collection WHERE id = ?1) WHERE parent = ?1", [&id])?;
             tx.execute("DELETE FROM collection WHERE id = ?1", [id])?;
         }
         Op::CollectionAdd { id, faces } => {

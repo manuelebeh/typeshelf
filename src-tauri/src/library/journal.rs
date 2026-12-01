@@ -111,6 +111,9 @@ pub enum Op {
     CollectionCreate { id: String, name: String, created_at: i64 },
     #[serde(rename = "collection.rename")]
     CollectionRename { id: String, name: String },
+    /// Puts a collection inside another, or back at the top.
+    #[serde(rename = "collection.move")]
+    CollectionMove { id: String, parent: Option<String> },
     #[serde(rename = "collection.delete")]
     CollectionDelete { id: String },
     #[serde(rename = "collection.add")]

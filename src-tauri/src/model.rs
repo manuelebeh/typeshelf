@@ -103,6 +103,8 @@ pub struct Collection {
     pub id: String,
     pub name: String,
     pub created_at: i64,
+    /// The collection this one sits in, none at the top.
+    pub parent: Option<String>,
 }
 
 /// A saved search: its `query` (JSON, evaluated by the interface) picks the families.

@@ -16,7 +16,7 @@ mod versions;
 use library::journal::Op;
 use library::{manage, OpenLibrary};
 use machine::MachineDb;
-use model::{every_copy, Face, FaceDetails, ImportSummary, Library, Scope};
+use model::{every_copy, Collection, Face, FaceDetails, ImportSummary, Library, Scope};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -578,6 +578,31 @@ fn rename_collection(state: State<AppState>, id: String, name: String) -> CmdRes
     commit(&state, Op::CollectionRename { id, name: required(&name)? })
 }
 
+/// Puts a collection inside another (`parent`), or back at the top.
+#[tauri::command]
+fn move_collection(state: State<AppState>, id: String, parent: Option<String>) -> CmdResult<()> {
+    let session = current(&state);
+    let collections = session.lock().collections()?;
+    check_move(&collections, &id, parent.as_deref())?;
+    commit(&state, Op::CollectionMove { id, parent })
+}
+
+/// A collection cannot go inside itself or inside one of its own collections.
+fn check_move(collections: &[Collection], id: &str, parent: Option<&str>) -> CmdResult<()> {
+    if !collections.iter().any(|c| c.id == id) {
+        return Err("Collection not found".into());
+    }
+    let mut at = parent;
+    while let Some(current) = at {
+        if current == id {
+            return Err("A collection cannot go inside itself".into());
+        }
+        let found = collections.iter().find(|c| c.id == current).ok_or("Collection not found")?;
+        at = found.parent.as_deref();
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn delete_collection(state: State<AppState>, id: String) -> CmdResult<()> {
     commit(&state, Op::CollectionDelete { id })
@@ -915,6 +940,7 @@ pub fn run() {
             set_note,
             create_collection,
             rename_collection,
+            move_collection,
             delete_collection,
             add_to_collection,
             remove_from_collection,
@@ -996,6 +1022,50 @@ mod tests {
         fs::remove_dir_all(root.join("Caches")).unwrap();
         assert_eq!(content(&AppState::for_tests(&root)), before);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn collections_nest_without_loops() {
+        let root = temp_root("nesting");
+        let state = AppState::for_tests(&root);
+        let [a, b, c] = ["A", "B", "C"].map(|name| create_collection_in(&state, name));
+        let parents = |state: &AppState| {
+            let mut found: Vec<_> = current(state)
+                .lock()
+                .collections()
+                .unwrap()
+                .into_iter()
+                .filter(|c| c.name.len() == 1)
+                .map(|c| (c.name, c.parent))
+                .collect();
+            found.sort();
+            found
+        };
+        move_collection_in(&state, &b, Some(&a)).unwrap();
+        move_collection_in(&state, &c, Some(&b)).unwrap();
+        assert_eq!(parents(&state), [("A".into(), None), ("B".into(), Some(a.clone())), ("C".into(), Some(b.clone()))]);
+        // Inside itself, or inside what it holds.
+        assert!(move_collection_in(&state, &a, Some(&a)).is_err());
+        assert!(move_collection_in(&state, &a, Some(&c)).is_err());
+        // A journal that says so anyway (two computers moved things the other way) is not followed.
+        commit(&state, Op::CollectionMove { id: a.clone(), parent: Some(c.clone()) }).unwrap();
+        assert_eq!(parents(&state)[0], ("A".into(), None));
+        // Deleting B lifts C up to A.
+        commit(&state, Op::CollectionDelete { id: b }).unwrap();
+        assert_eq!(parents(&state), [("A".into(), None), ("C".into(), Some(a.clone()))]);
+        move_collection_in(&state, &c, None).unwrap();
+        assert_eq!(parents(&state), [("A".into(), None), ("C".into(), None)]);
+        // Replaying the journal gives the same tree.
+        drop(state);
+        fs::remove_dir_all(root.join("Caches")).unwrap();
+        assert_eq!(parents(&AppState::for_tests(&root)), [("A".into(), None), ("C".into(), None)]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn move_collection_in(state: &AppState, id: &str, parent: Option<&str>) -> CmdResult<()> {
+        let collections = current(state).lock().collections()?;
+        check_move(&collections, id, parent)?;
+        commit(state, Op::CollectionMove { id: id.into(), parent: parent.map(String::from) })
     }
 
     fn create_collection_in(state: &AppState, name: &str) -> String {
