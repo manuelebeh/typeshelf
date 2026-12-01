@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { backdropURL, api, type BridgeResult, type DesignSelection, type Face, type FaceDetails, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Insights, type Library, type LibraryInfo, type PluginActivity, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
+import { api, backdropURL, type BridgeResult, type DesignSelection, type Face, type FaceDetails, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Insights, type Library, type LibraryInfo, type PluginActivity, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
 import {
   categoryLabel,
   classOf,
@@ -1880,6 +1880,12 @@ const cardFace = (fam: Family) => (designActive() ? matchingFace(fam) : fam.rep)
 
 const previewTextOf = (fallback: string) => (designActive() ? oneLine(state.design!.selection.text) : state.previewText || fallback);
 
+/**
+ * Styles of "Preview in your design". Created here, not written in index.html: Tauri adds the
+ * hash of a style element of the page to the CSP, which then refuses every style attribute.
+ */
+const designSheet = document.head.appendChild(document.createElement("style"));
+
 const designFrameMode = () => frameMode(state.design!.selection, stored("designFrame", "artboard"));
 
 /** The preview of a card, which keeps the lines of the selected text. */
@@ -1926,16 +1932,15 @@ function renderDesignBar() {
   const active = designActive();
   bar.hidden = !active;
   $<HTMLInputElement>("#preview-text").disabled = active;
-  const sheet = $("#design-style");
   if (!active) {
-    sheet.textContent = "";
+    designSheet.textContent = "";
     return;
   }
   updateDesignContext();
   const { client, selection } = state.design!;
   const mode = designFrameMode();
   const backdrop = selection.backdrop ? backdropURL(selection.backdrop.id) : null;
-  sheet.textContent = designCSS(selection, designContext.card, mode, backdrop);
+  designSheet.textContent = designCSS(selection, designContext.card, mode, backdrop);
   const frameLabels: Record<FrameMode, string> = { artboard: t("Artboard"), area: t("Area"), text: t("Text only") };
   const frames = frameModes(selection)
     .map((m) => `<button type="button" data-design="${m}" aria-pressed="${m === mode}"${m === mode ? ` class="on"` : ""}>${esc(frameLabels[m])}</button>`)
