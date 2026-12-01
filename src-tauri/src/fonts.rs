@@ -1,6 +1,6 @@
 //! Font file parsing (portable: relies on ttf-parser, not on the OS font stack).
 
-use crate::model::{Axis, Face, FaceDetails};
+use crate::model::{Axis, Face, FaceDetails, FaceMetrics};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -180,6 +180,20 @@ pub fn metrics(data: &[u8], index: u32) -> Option<(u16, Vec<String>)> {
     Some((face.width().to_number(), feature_tags(&face)))
 }
 
+/// The vertical measures a comparison draws its guides from. A font without the heights in its
+/// OS/2 table still has them in the outlines of "H" and "x".
+fn vertical_metrics(face: &ttf_parser::Face) -> FaceMetrics {
+    let top = |c: char| face.glyph_index(c).and_then(|g| face.glyph_bounding_box(g)).map(|r| r.y_max);
+    FaceMetrics {
+        units_per_em: face.units_per_em(),
+        ascender: face.ascender(),
+        descender: face.descender(),
+        line_gap: face.line_gap(),
+        cap_height: face.capital_height().filter(|h| *h > 0).or_else(|| top('H')).unwrap_or(0),
+        x_height: face.x_height().filter(|h| *h > 0).or_else(|| top('x')).unwrap_or(0),
+    }
+}
+
 /// Character map, OpenType features and variation axes for the detail panel.
 pub fn details(path: &Path, index: u32) -> Result<FaceDetails, String> {
     let data = map(path)?;
@@ -229,6 +243,7 @@ pub fn details(path: &Path, index: u32) -> Result<FaceDetails, String> {
         characters_truncated: truncated,
         features: feature_tags(&face),
         axes,
+        metrics: vertical_metrics(&face),
         format: format.into(),
         file_size: data.len() as u64,
         license: name(&face, &[name_id::LICENSE]),
@@ -458,6 +473,9 @@ mod tests {
         assert!(faces[0].features.windows(2).all(|w| w[0] < w[1]));
         let d = details(&path, 0).unwrap();
         assert!(d.characters.contains(&('A' as u32)));
+        let m = &d.metrics;
+        assert!(m.units_per_em > 0 && m.descender < 0);
+        assert!(0 < m.x_height && m.x_height < m.cap_height && m.cap_height <= m.ascender);
         // The license text goes with the details only, not with every face of the lists.
         assert_eq!((d.license, d.copyright), (faces[0].license.clone(), faces[0].copyright.clone()));
         let listed = serde_json::to_value(&faces[0]).unwrap();
