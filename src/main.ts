@@ -3444,6 +3444,41 @@ function wire() {
     },
     true,
   );
+  // Resting on a family with several styles shows them one after the other in its preview.
+  let cycle: { row: HTMLElement; timer: number } | null = null;
+  const stopCycle = () => {
+    if (!cycle) return;
+    clearInterval(cycle.timer);
+    const { row } = cycle;
+    cycle = null;
+    const fam = familyByKey(row.dataset.family!);
+    if (!fam || !row.isConnected) return;
+    const preview = row.querySelector<HTMLElement>(".preview, .t-preview");
+    if (preview) preview.style.fontFamily = cssFont(cardFace(fam));
+    const meta = row.querySelector<HTMLElement>(".card-meta");
+    if (meta) meta.textContent = `· ${tn(fam.faces.length, "{n} style", "{n} styles")}`;
+  };
+  list.addEventListener("mouseover", (e) => {
+    const row = (e.target as HTMLElement).closest<HTMLElement>(".font-card, .t-row:not(.t-face)");
+    if (row === (cycle?.row ?? null)) return;
+    stopCycle();
+    const fam = row && familyByKey(row.dataset.family ?? "");
+    const faces = fam ? fam.faces.filter((f) => f.available) : [];
+    if (!row || !fam || faces.length < 2 || designActive() || state.compare || isInsights() || isGoogle() || familyList.moving) return;
+    let at = Math.max(0, faces.indexOf(cardFace(fam)));
+    const timer = window.setInterval(() => {
+      if (familyList.moving) return stopCycle();
+      at = (at + 1) % faces.length;
+      const preview = row.querySelector<HTMLElement>(".preview, .t-preview");
+      if (preview) preview.style.fontFamily = cssFont(faces[at]);
+      const meta = row.querySelector<HTMLElement>(".card-meta");
+      if (meta) meta.textContent = `· ${faces[at].style}`;
+    }, 900);
+    cycle = { row, timer };
+  });
+  list.addEventListener("mouseleave", stopCycle);
+  list.addEventListener("scroll", stopCycle, { passive: true });
+
   list.addEventListener("mousedown", (e) => {
     if (e.shiftKey) e.preventDefault(); // else the web view selects the text between the two clicks
   });
