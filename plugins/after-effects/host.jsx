@@ -93,11 +93,85 @@ function typeshelfHex(color) {
   return out;
 }
 
+/*
+ * Where the text stands in the composition. Parented and 3D layers are not placed: their
+ * position says nothing about where they show.
+ */
+function typeshelfPlace(comp, layer, doc, lines) {
+  if (layer.parent || layer.threeDLayer) return false;
+  var transform = layer.property("ADBE Transform Group");
+  var position = transform.property("ADBE Position").value;
+  var anchor = transform.property("ADBE Anchor Point").value;
+  var scale = transform.property("ADBE Scale").value;
+  var degrees = transform.property("ADBE Rotate Z").value;
+  var rect = layer.sourceRectAtTime(comp.time, false);
+  var left = rect.left;
+  var width = rect.width;
+  if (doc.boxText) {
+    left = doc.boxTextPos[0];
+    width = doc.boxTextSize[0];
+  }
+  var sx = scale[0] / 100;
+  var sy = scale[1] / 100;
+  var dx = (left + width / 2 - anchor[0]) * sx;
+  var dy = (rect.top + rect.height / 2 - anchor[1]) * sy;
+  var angle = (degrees * Math.PI) / 180;
+  var x = position[0] + dx * Math.cos(angle) - dy * Math.sin(angle);
+  var y = position[1] + dx * Math.sin(angle) + dy * Math.cos(angle);
+  width *= Math.abs(sx);
+  var height = rect.height * Math.abs(sy);
+  lines.push("frameX\t" + (x - width / 2));
+  lines.push("frameY\t" + (y - height / 2));
+  lines.push("frameW\t" + width);
+  lines.push("frameH\t" + height);
+  lines.push("rotation\t" + degrees);
+  lines.push("wrap\t" + (doc.boxText ? 1 : 0));
+  lines.push("artboardW\t" + comp.width);
+  lines.push("artboardH\t" + comp.height);
+  return true;
+}
+
+/*
+ * Starts writing the current frame without the selected texts, and returns the path of the
+ * picture, or null. After Effects writes the file after the script returns, but takes the
+ * frame as it is at the call: the layers are put back at once, in the same undo step. Doing
+ * it later would add a step, and the user's next Undo would hide the texts again.
+ */
+function typeshelfExport(comp, layers) {
+  var file = new File(Folder.temp.fsName + "/typeshelf-backdrop.png");
+  var hidden = [];
+  var path = null;
+  app.beginUndoGroup("Typeshelf");
+  try {
+    if (file.exists) file.remove();
+    for (var i = 0; i < layers.length; i++) {
+      if (!layers[i].enabled) continue;
+      layers[i].enabled = false;
+      hidden.push(layers[i]);
+    }
+    comp.saveFrameToPng(comp.time, file);
+    path = file.fsName;
+  } catch (e) {
+    /* no picture */
+  }
+  for (var k = 0; k < hidden.length; k++) hidden[k].enabled = true;
+  app.endUndoGroup();
+  return path;
+}
+
 /* "key<TAB>value" lines, values percent-encoded: the text may hold tabs and line breaks. */
 function typeshelfSelection() {
   var found = typeshelfSelectedText();
   if (found.error) return "error\t" + found.error;
-  var doc = typeshelfSourceText(found.layers[0]).value;
+  // The preview is of a text one sees: of a hidden one only when all are.
+  var layer = found.layers[0];
+  for (var s = 0; s < found.layers.length; s++) {
+    if (found.layers[s].enabled) {
+      layer = found.layers[s];
+      break;
+    }
+  }
+  var doc = typeshelfSourceText(layer).value;
   var lines = ["text\t" + encodeURIComponent(doc.text), "count\t" + found.layers.length];
   function add(key, read) {
     // Some values cannot be read (the fill colour of a stroked-only text): they are left out.
@@ -110,8 +184,16 @@ function typeshelfSelection() {
   add("font", function () {
     return doc.font;
   });
+  // The layer's scale resizes the text: the size sent is the one seen in the composition.
+  var scale = [1, 1];
+  try {
+    var value = layer.property("ADBE Transform Group").property("ADBE Scale").value;
+    if (value[0] && value[1]) scale = [Math.abs(value[0]) / 100, Math.abs(value[1]) / 100];
+  } catch (e) {
+    /* unknown */
+  }
   add("size", function () {
-    return doc.fontSize;
+    return doc.fontSize * scale[1];
   });
   add("tracking", function () {
     return doc.tracking;
@@ -121,7 +203,66 @@ function typeshelfSelection() {
       return typeshelfHex(doc.fillColor);
     });
   }
+  // Properties missing from an older version raise an error or are undefined: left out.
+  add("leading", function () {
+    return (doc.autoLeading === false ? doc.leading : doc.fontSize * 1.2) * scale[1];
+  });
+  add("scaleX", function () {
+    return ((doc.horizontalScale || 1) * scale[0]) / scale[1];
+  });
+  add("scaleY", function () {
+    return doc.verticalScale || 1;
+  });
+  add("case", function () {
+    return doc.allCaps ? "upper" : doc.smallCaps ? "smallCaps" : "";
+  });
+  add("features", function () {
+    return doc.ligature === false ? "liga 0" : "";
+  });
+  add("align", function () {
+    var justification = String(doc.justification);
+    var names = ["left", "right", "center"];
+    var values = [ParagraphJustification.LEFT_JUSTIFY, ParagraphJustification.RIGHT_JUSTIFY, ParagraphJustification.CENTER_JUSTIFY];
+    for (var i = 0; i < values.length; i++) if (justification === String(values[i])) return names[i];
+    return "justify";
+  });
+  if (doc.applyStroke) {
+    add("strokeColor", function () {
+      return typeshelfHex(doc.strokeColor);
+    });
+    // Strokes are centred on the outline: half of one shows beyond the letters.
+    add("strokeWidth", function () {
+      return (doc.strokeWidth / 2) * scale[1];
+    });
+  }
+  add("approximate", function () {
+    var approximate = [];
+    if (typeshelfHasEffects(layer)) approximate.push("effects");
+    return approximate.join(",");
+  });
+  try {
+    var comp = app.project.activeItem;
+    if (typeshelfPlace(comp, layer, doc, lines)) {
+      var path = typeshelfExport(comp, found.layers);
+      if (path) lines.push("backdrop\t" + encodeURIComponent(path));
+    }
+  } catch (e) {
+    /* without a place, the text is previewed alone */
+  }
   return lines.join("\n");
+}
+
+/* Whether the layer has an effect or a layer style turned on. */
+function typeshelfHasEffects(layer) {
+  var effects = layer.property("ADBE Effect Parade");
+  for (var i = 1; effects && i <= effects.numProperties; i++) if (effects.property(i).enabled) return true;
+  var styles = layer.property("ADBE Layer Styles");
+  for (var k = 1; styles && k <= styles.numProperties; k++) {
+    var style = styles.property(k);
+    // The blending options are always there; a style not added to the layer cannot be set.
+    if (style.matchName !== "ADBE Blend Options Group" && style.canSetEnabled && style.enabled) return true;
+  }
+  return false;
 }
 
 /* The installed font of that PostScript name, or null when After Effects does not list it yet. */

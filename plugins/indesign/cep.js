@@ -98,5 +98,105 @@
     return out;
   }
 
-  root.TypeshelfCep = { applySkin: applySkin, client: client, evalScript: evalScript, parseFonts: parseFonts, parsePairs: parsePairs };
+  /** The pairs of typeshelfSelection(), as the selection Typeshelf expects. */
+  function parseSelection(v) {
+    function number(key) {
+      return v[key] ? Number(v[key]) : null;
+    }
+    function list(key) {
+      return v[key] ? v[key].split(",") : [];
+    }
+    return {
+      text: v.text,
+      font: v.font || null,
+      size: number("size"),
+      color: v.color || null,
+      tracking: number("tracking"),
+      leading: number("leading"),
+      align: v.align || null,
+      case: v["case"] || null,
+      features: list("features"),
+      scaleX: number("scaleX"),
+      scaleY: number("scaleY"),
+      stroke: v.strokeColor ? { color: v.strokeColor, width: Number(v.strokeWidth) } : null,
+      approximate: list("approximate"),
+      frame: v.frameW
+        ? {
+            x: Number(v.frameX),
+            y: Number(v.frameY),
+            width: Number(v.frameW),
+            height: Number(v.frameH),
+            rotation: number("rotation") || 0,
+            wrap: v.wrap === "1",
+          }
+        : null,
+      artboard: v.artboardW ? { width: Number(v.artboardW), height: Number(v.artboardH) } : null,
+      count: Number(v.count),
+    };
+  }
+
+  var BACKDROP_SIDE = 1600;
+
+  /** The PNG at `path` once the application has finished writing it, in base64; null after 3 s. */
+  function waitForFile(path) {
+    return new Promise(function (resolve) {
+      var previous = 0;
+      var tries = 15;
+      (function read() {
+        var file = root.cep.fs.readFile(path, root.cep.encoding.Base64);
+        var length = file.err ? 0 : file.data.length;
+        if (length && length === previous) return resolve(file.data);
+        previous = length;
+        if (--tries) setTimeout(read, 200);
+        else resolve(null);
+      })();
+    });
+  }
+
+  /** A JPEG no larger than Typeshelf needs, in base64; null when the picture cannot be read. */
+  function shrink(png) {
+    return new Promise(function (resolve) {
+      var image = new Image();
+      image.onload = function () {
+        var scale = Math.min(1, BACKDROP_SIDE / Math.max(image.width, image.height));
+        var canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(image.width * scale));
+        canvas.height = Math.max(1, Math.round(image.height * scale));
+        var context = canvas.getContext("2d");
+        // JPEG has no transparency: what is transparent shows white, as on a canvas.
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", 0.85).split(",")[1]);
+      };
+      image.onerror = function () {
+        resolve(null);
+      };
+      image.src = "data:image/png;base64," + png;
+    });
+  }
+
+  /** Adds the picture the host script wrote at `path`, then deletes the file. */
+  function withBackdrop(selection, path) {
+    if (!path) return Promise.resolve(selection);
+    return waitForFile(path)
+      .then(function (png) {
+        return png && shrink(png);
+      })
+      .then(function (image) {
+        root.cep.fs.deleteFile(path);
+        if (image) selection.backdrop = { image: image };
+        return selection;
+      });
+  }
+
+  root.TypeshelfCep = {
+    applySkin: applySkin,
+    client: client,
+    evalScript: evalScript,
+    parseFonts: parseFonts,
+    parsePairs: parsePairs,
+    parseSelection: parseSelection,
+    withBackdrop: withBackdrop,
+  };
 })(window);

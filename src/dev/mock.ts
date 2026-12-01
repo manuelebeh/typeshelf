@@ -3,7 +3,7 @@
  * is opened in a regular browser. It never ships: main.ts loads it only in dev mode
  * outside Tauri. Previews use fonts bundled with macOS.
  */
-import type { BridgeResult, Collection, DuplicateCopy, DuplicateGroup, Insights, Face, FaceDetails, GoogleFamily, Library, LibraryInfo, PluginInstallState, Scope, SmartSet, Tag } from "../api";
+import type { BridgeResult, Collection, DuplicateCopy, DuplicateGroup, Insights, Face, FaceDetails, GoogleFamily, Library, LibraryInfo, PluginInstallState, Scope, SmartSet, Tag, DesignSelection } from "../api";
 
 const SUP = "/System/Library/Fonts/Supplemental";
 let n = 0;
@@ -398,11 +398,35 @@ let callbackId = 0;
 const callbacks = new Map<number, (event: unknown) => void>();
 const listeners = new Map<string, number>();
 
+/** The artboard of the demo design, without its title. */
+const POSTER = `data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 700"><rect width="900" height="700" fill="#f2bf2c"/><circle cx="700" cy="400" r="100" fill="#e8452c"/><path d="M0 520q225-90 450 0t450 0v180H0z" fill="#2438c8"/><path d="M0 590q225-70 450 0t450 0v110H0z" fill="#141f78"/></svg>',
+)}`;
+
 /** A Photoshop that answers every command shortly after it is sent. */
 let commandId = 0;
 function answer(kind: BridgeResult["kind"]): number {
   const id = ++commandId;
-  const selection = { text: "Summer Sounds", font: "Georgia-Bold", size: 72, color: "#1b2a8a", tracking: 20, count: 1 };
+  const selection: DesignSelection = {
+    text: "Summer Sounds\nLive at the harbour",
+    font: "Georgia-Bold",
+    size: 72,
+    color: "#1b2a8a",
+    tracking: 20,
+    leading: 76,
+    align: "center",
+    case: "smallCaps",
+    features: ["onum", "liga 0"],
+    scaleX: 0.9,
+    scaleY: 1,
+    stroke: { color: "#ffffff", width: 1.5 },
+    shadow: { color: "#e8a13a", x: 3, y: 3, blur: 2 },
+    approximate: ["warp"],
+    frame: { x: 110, y: 90, width: 680, height: 160, rotation: 0, wrap: false },
+    artboard: { width: 900, height: 700 },
+    backdrop: { id: 1 },
+    count: 1,
+  };
   const payload: BridgeResult = {
     client: "Photoshop",
     id,
@@ -428,7 +452,7 @@ Object.assign(commands, {
     return callbackId;
   },
   // `<library id>~<face id>`, as the real protocol expects.
-  convertFileSrc: (id: string) => `/@fs${previewPath(id.split("~")[1])}`,
+  convertFileSrc: (id: string, protocol: string) => (protocol === "tsdesign" ? POSTER : `/@fs${previewPath(id.split("~")[1])}`),
   invoke: async (cmd: string, args: unknown) => {
     // Dialogs have no window in a plain browser: use the browser's own confirm.
     if (cmd === "plugin:dialog|message") {

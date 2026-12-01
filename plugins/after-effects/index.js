@@ -18,14 +18,7 @@
       return cep.evalScript("typeshelfSelection()").then(function (result) {
         var v = cep.parsePairs(result);
         if (v.error) return { error: v.error };
-        return {
-          text: v.text,
-          font: v.font || null,
-          size: v.size ? Number(v.size) : null,
-          color: v.color || null,
-          tracking: v.tracking ? Number(v.tracking) : null,
-          count: Number(v.count),
-        };
+        return cep.withBackdrop(cep.parseSelection(v), v.backdrop);
       });
     },
     applyFont: function (name) {

@@ -116,7 +116,169 @@ function typeshelfSelection() {
   add("color", function (a) {
     return typeshelfHex(a.fillColor);
   });
+  add("leading", function (a) {
+    return a.autoLeading ? a.size * 1.2 : a.leading;
+  });
+  add("scaleX", function (a) {
+    return a.horizontalScale / 100;
+  });
+  add("scaleY", function (a) {
+    return a.verticalScale / 100;
+  });
+  add("case", function (a) {
+    var caps = String(a.capitalization).split(".").pop();
+    return { ALLCAPS: "upper", SMALLCAPS: "smallCaps", ALLSMALLCAPS: "allSmallCaps" }[caps] || "";
+  });
+  add("features", typeshelfFeatures);
+  // Illustrator centres strokes on the outline: half of one shows beyond the letters.
+  add("strokeColor", function (a) {
+    return a.strokeWeight > 0 ? typeshelfHex(a.strokeColor) : "";
+  });
+  add("strokeWidth", function (a) {
+    return a.strokeWeight / 2;
+  });
+  add("align", function () {
+    var justification = String(ranges[0].paragraphs[0].paragraphAttributes.justification).split(".").pop();
+    if (justification.indexOf("FULLJUSTIFY") === 0) return "justify";
+    return { LEFT: "left", CENTER: "center", RIGHT: "right" }[justification] || "";
+  });
+  add("approximate", function () {
+    var approximate = [];
+    if (String(ranges[0].story.textFrames[0].kind).indexOf("PATHTEXT") >= 0) approximate.push("path");
+    if (typeshelfIsMixed(ranges[0])) approximate.push("mixed");
+    return approximate.join(",");
+  });
+  try {
+    typeshelfPlace(ranges, lines);
+  } catch (e) {
+    /* without a place, the text is previewed alone */
+  }
   return lines.join("\n");
+}
+
+/*
+ * Where the first text stands on its artboard, and a picture of that artboard without the
+ * selected texts. Illustrator's y axis points up, Typeshelf's down.
+ */
+function typeshelfPlace(ranges, lines) {
+  var doc = app.activeDocument;
+  var frame = ranges[0].story.textFrames[0];
+  var bounds = frame.geometricBounds; // left, top, right, bottom
+  var centre = [(bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2];
+  var index = doc.artboards.getActiveArtboardIndex();
+  for (var i = 0; i < doc.artboards.length; i++) {
+    var r = doc.artboards[i].artboardRect;
+    if (centre[0] >= r[0] && centre[0] <= r[2] && centre[1] <= r[1] && centre[1] >= r[3]) {
+      index = i;
+      break;
+    }
+  }
+  var artboard = doc.artboards[index].artboardRect;
+  var width = bounds[2] - bounds[0];
+  var height = bounds[1] - bounds[3];
+  var angle = Math.atan2(frame.matrix.mValueB, frame.matrix.mValueA);
+  if (Math.abs(angle) > 0.001) {
+    // The bounds of a rotated text are those of its slanted box: find the box again.
+    var a = ranges[0].characters[0].characterAttributes;
+    var tall = (a.autoLeading ? a.size * 1.2 : a.leading) * ranges[0].contents.split("\r").length;
+    var c = Math.abs(Math.cos(angle));
+    var s = Math.abs(Math.sin(angle));
+    var long_ = c > s ? (width - tall * s) / c : (height - tall * c) / s;
+    width = Math.max(long_, tall);
+    height = tall;
+  }
+  var size = [artboard[2] - artboard[0], artboard[1] - artboard[3]];
+  lines.push("frameX\t" + (centre[0] - width / 2 - artboard[0]));
+  lines.push("frameY\t" + (artboard[1] - centre[1] - height / 2));
+  lines.push("frameW\t" + width);
+  lines.push("frameH\t" + height);
+  lines.push("rotation\t" + (-angle * 180) / Math.PI);
+  lines.push("wrap\t" + (String(frame.kind).indexOf("AREATEXT") >= 0 ? 1 : 0));
+  lines.push("artboardW\t" + size[0]);
+  lines.push("artboardH\t" + size[1]);
+  var file = typeshelfExport(doc, ranges, index, Math.max(size[0], size[1]));
+  if (file) lines.push("backdrop\t" + encodeURIComponent(file));
+}
+
+/*
+ * Exports the artboard with the selected texts made transparent (hiding them would deselect
+ * them), then puts everything back. Returns the path of the picture, or null.
+ */
+function typeshelfExport(doc, ranges, index, side) {
+  var file = new File(Folder.temp + "/typeshelf-backdrop.png");
+  var saved = doc.saved;
+  var active = doc.artboards.getActiveArtboardIndex();
+  var hidden = [];
+  var exported = false;
+  try {
+    if (file.exists) file.remove();
+    for (var i = 0; i < ranges.length; i++) {
+      var frame = ranges[i].story.textFrames[0];
+      // Not seen anyway, or already hidden through another range of its story.
+      if (frame.opacity === 0) continue;
+      hidden.push({ frame: frame, opacity: frame.opacity });
+      frame.opacity = 0;
+    }
+    doc.artboards.setActiveArtboardIndex(index);
+    var options = new ExportOptionsPNG24();
+    options.artBoardClipping = true;
+    options.antiAliasing = true;
+    options.transparency = false;
+    options.horizontalScale = options.verticalScale = Math.min(100, (1600 / side) * 100);
+    doc.exportFile(file, ExportType.PNG24, options);
+    exported = true;
+    return file.exists ? file.fsName : null;
+  } catch (e) {
+    return null;
+  } finally {
+    /*
+     * The export records the hidden texts as a step of the history: setting their opacity back
+     * would add a second one, and the user's next Undo would hide them again. Undoing the step
+     * instead leaves one that changes nothing. Without that step (nothing hidden, or no export),
+     * Undo would revert the user's own work.
+     */
+    if (exported && hidden.length) app.undo();
+    for (var k = hidden.length - 1; k >= 0; k--) if (hidden[k].frame.opacity !== hidden[k].opacity) hidden[k].frame.opacity = hidden[k].opacity;
+    doc.artboards.setActiveArtboardIndex(active);
+    // Nothing changed: the document is as saved as it was.
+    if (saved) doc.saved = true;
+  }
+}
+
+/* The OpenType settings Typeshelf can show. Each is read on its own: versions differ. */
+function typeshelfFeatures(a) {
+  var features = [];
+  function when(read, feature) {
+    try {
+      if (read()) features.push(feature);
+    } catch (e) {
+      /* not in this version */
+    }
+  }
+  var figures = "";
+  try {
+    figures = String(a.figureStyle).split(".").pop();
+  } catch (e) {
+    /* unknown */
+  }
+  when(function () { return a.ligature === false; }, "liga 0");
+  when(function () { return a.discretionaryLigature; }, "dlig");
+  when(function () { return a.fractions; }, "frac");
+  when(function () { return a.stylisticAlternates; }, "salt");
+  when(function () { return figures.indexOf("OLDSTYLE") >= 0; }, "onum");
+  when(function () { return figures.indexOf("TABULAR") === 0; }, "tnum");
+  return features.join(",");
+}
+
+/* Whether the range changes font or size; only the first characters are compared. */
+function typeshelfIsMixed(range) {
+  var characters = range.characters;
+  var first = characters[0].characterAttributes;
+  for (var i = 1; i < characters.length && i < 200; i++) {
+    var a = characters[i].characterAttributes;
+    if (a.textFont.name !== first.textFont.name || a.size !== first.size) return true;
+  }
+  return false;
 }
 
 /* False when the first letter of the range did not get the font. */
