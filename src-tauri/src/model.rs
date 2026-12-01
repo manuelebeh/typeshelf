@@ -178,6 +178,8 @@ pub struct Library {
     /// manual tag id → face ids
     pub tag_membership: HashMap<String, Vec<String>>,
     pub smart_sets: Vec<SmartSet>,
+    /// family name → note
+    pub notes: HashMap<String, String>,
     /// file path → activation scope (only active files are listed)
     pub activation: HashMap<String, Scope>,
     pub fonts_dir: String,

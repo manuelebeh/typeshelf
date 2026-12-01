@@ -170,6 +170,7 @@ fn library_blocking(state: &AppState) -> CmdResult<Library> {
             tags: session.tags()?,
             tag_membership: session.tag_membership()?,
             smart_sets: session.smart_sets()?,
+            notes: session.notes()?,
             activation: machine(state).activation()?,
             fonts_dir: library.fonts_dir().to_string_lossy().into_owned(),
         }
@@ -543,6 +544,27 @@ fn set_starred(state: State<AppState>, family: String, starred: bool) -> CmdResu
     commit_faces(&state, &[family], |ids| Op::FaceStar { ids, starred })
 }
 
+const NOTE_LIMIT: usize = 10_000;
+
+#[tauri::command]
+fn set_note(state: State<AppState>, family: String, note: String) -> CmdResult<()> {
+    write_note(&state, family, &note)
+}
+
+fn write_note(state: &AppState, family: String, note: &str) -> CmdResult<()> {
+    let note = note.trim();
+    if note.chars().count() > NOTE_LIMIT {
+        return Err(format!("A note holds at most {NOTE_LIMIT} characters"));
+    }
+    let library = current(state);
+    let mut session = library.lock();
+    // Leaving the field without a change must not add to the journal.
+    if session.notes()?.get(&family).map_or("", String::as_str) == note {
+        return Ok(());
+    }
+    session.commit(vec![Op::FamilyNote { family, note: note.into() }])
+}
+
 #[tauri::command]
 fn create_collection(state: State<AppState>, name: String) -> CmdResult<String> {
     let name = required(&name)?;
@@ -890,6 +912,7 @@ pub fn run() {
             libraries::set_view_only,
             libraries::sync_library,
             set_starred,
+            set_note,
             create_collection,
             rename_collection,
             delete_collection,
@@ -966,6 +989,7 @@ mod tests {
         let set = SetIds::new(&state);
         commit(&state, Op::CollectionRename { id: col.clone(), name: "Brand 2".into() }).unwrap();
         change_smart_set(&state, set.0.clone(), "Heavy", r#"{"search":"x"}"#.into()).unwrap();
+        write_note(&state, "Inter".into(), "For titles").unwrap();
         let before = content(&state);
         drop(state);
         // The cache is only a cache.
@@ -987,6 +1011,30 @@ mod tests {
             commit(state, Op::SetCreate { id: "s1".into(), name: "Bold".into(), query: "{}".into(), created_at: 1 }).unwrap();
             SetIds("s1".into())
         }
+    }
+
+    #[test]
+    fn notes_are_kept_by_family_name() {
+        let root = temp_root("notes");
+        let state = AppState::for_tests(&root);
+        let library = current(&state);
+        let notes = || library.lock().notes().unwrap();
+        let journal = || fs::read_to_string(library::journal::files(&library.root).unwrap().remove(0)).unwrap();
+
+        // No face of that name is needed: removing a font and importing it again keeps its note.
+        write_note(&state, "Inter".into(), "  For titles \n").unwrap();
+        assert_eq!(notes()["Inter"], "For titles");
+        let before = journal();
+        write_note(&state, "Inter".into(), "For titles").unwrap();
+        write_note(&state, "Other".into(), "   ").unwrap();
+        assert_eq!(journal(), before);
+
+        write_note(&state, "Inter".into(), "For body text").unwrap();
+        assert_eq!(notes()["Inter"], "For body text");
+        assert!(write_note(&state, "Inter".into(), &"é".repeat(NOTE_LIMIT + 1)).is_err());
+        write_note(&state, "Inter".into(), "").unwrap();
+        assert!(notes().is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

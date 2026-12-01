@@ -319,6 +319,12 @@ function countOf(key: string): number {
 }
 
 /** Library faces plus installed fonts not yet recorded in the library, grouped by family. */
+/** What the search looks into: the faces of a family, then its note. */
+function familySearch(name: string, faces: Face[]): string {
+  const note = state.lib?.notes[name];
+  return note ? `${searchText(faces)}\n${note.toLowerCase()}` : searchText(faces);
+}
+
 function rebuild() {
   timed("rebuild", indexFamilies);
 }
@@ -356,7 +362,7 @@ function indexFamilies() {
         variable: faces.some((f) => f.variable),
         classification: rep.classification,
         addedAt: faces.reduce((latest, f) => Math.max(latest, f.addedAt), 0),
-        search: searchText(faces),
+        search: familySearch(name, faces),
       };
     })
     .sort((a, b) => byName.compare(a.name, b.name));
@@ -1117,6 +1123,7 @@ async function showOpenedLibrary() {
 /** Runs a library change, then shows whichever library is open after it. */
 async function libraryChange(change: () => Promise<unknown>, success?: string) {
   const before = state.lib?.id;
+  await saveNote();
   try {
     await change();
     if (success) toast(success);
@@ -2262,6 +2269,42 @@ function currentFace(fam: Family): Face {
   return fam.faces.find((f) => f.id === state.faceId) ?? cardFace(fam);
 }
 
+/** What was typed in a note, until the library holds it. */
+let noteDraft: { library: string; family: string; text: string } | null = null;
+let noteTimer: number | undefined;
+
+const noteOf = (family: string) =>
+  noteDraft && noteDraft.family === family && noteDraft.library === state.lib?.id ? noteDraft.text : (state.lib?.notes[family] ?? "");
+
+/** Saves without a reload: the pane must not be redrawn under someone typing. */
+async function saveNote() {
+  clearTimeout(noteTimer);
+  const draft = noteDraft;
+  // Never into another library than the one it was typed in.
+  if (!draft || draft.library !== state.lib?.id) return;
+  try {
+    await api.setNote(draft.family, draft.text);
+  } catch (e) {
+    toast(String(e), true);
+    return;
+  }
+  if (noteDraft === draft) noteDraft = null;
+  if (state.lib?.id !== draft.library) return;
+  const note = draft.text.trim();
+  if (note) state.lib.notes[draft.family] = note;
+  else delete state.lib.notes[draft.family];
+  const fam = familyByKey(draft.family);
+  if (fam) fam.search = familySearch(fam.name, fam.faces);
+  counts.clear();
+}
+
+function noteField(family: string): string {
+  const note = noteOf(family);
+  const readOnly = !!state.lib?.readOnly;
+  if (readOnly && !note) return "";
+  return `<textarea id="note" class="note" data-family="${esc(family)}" rows="2" maxlength="10000" aria-label="${esc(t("Note"))}" placeholder="${esc(t("Add a note…"))}"${readOnly ? " readonly" : ""}>${esc(note)}</textarea>`;
+}
+
 function renderDetail() {
   const pane = $("#detail");
   pane.classList.remove("missing");
@@ -2302,6 +2345,10 @@ function renderDetail() {
   const scopeButton = (scope: Scope, label: string, on: boolean) =>
     `<button data-scope="${scope}" class="${on ? "on" : ""}">${label}</button>`;
 
+  // A redraw while someone types a note keeps the field, with its caret.
+  const typed = pane.querySelector<HTMLTextAreaElement>("#note");
+  const typing = typed && typed === document.activeElement && typed.dataset.family === fam.name ? typed : null;
+
   pane.innerHTML = `
     <header class="detail-head">
       <div class="detail-top" data-tauri-drag-region>
@@ -2336,6 +2383,7 @@ function renderDetail() {
         ${tagsOf(fam).map(tagChip).join("")}
         <button class="chip-add" data-action="tags">＋ ${t("Tag")}</button>
       </div>
+      ${noteField(fam.name)}
       <nav class="tabs">
         ${tabs.map(([t, l]) => `<button data-tab="${t}" class="${state.tab === t ? "on" : ""}">${l}</button>`).join("")}
       </nav>
@@ -2345,6 +2393,12 @@ function renderDetail() {
         ? emptyNote("Aa", activationLabels().missing, t("The font file is needed to show this."))
         : renderTab(fam, face)
     }</div>`;
+
+  const field = pane.querySelector<HTMLTextAreaElement>("#note");
+  if (typing && field) {
+    field.replaceWith(typing);
+    typing.focus();
+  }
 
   const needsDetails = state.tab === "glyphs" || state.tab === "features" || state.tab === "axes" || state.tab === "info";
   if (!face.available) return;
@@ -3029,6 +3083,18 @@ function wire() {
   );
 
   const detail = $("#detail");
+  detail.addEventListener("input", (e) => {
+    const field = e.target as HTMLTextAreaElement;
+    if (field.id !== "note" || !state.lib) return;
+    const family = field.dataset.family!;
+    if (noteDraft && noteDraft.family !== family) saveNote();
+    noteDraft = { library: state.lib.id, family, text: field.value };
+    clearTimeout(noteTimer);
+    noteTimer = window.setTimeout(saveNote, 800);
+  });
+  detail.addEventListener("focusout", (e) => {
+    if ((e.target as HTMLElement).id === "note") saveNote();
+  });
   detail.addEventListener("contextmenu", (e) => {
     const row = (e.target as HTMLElement).closest<HTMLElement>(".style-row[data-face]");
     const fam = familyByKey(state.selected);

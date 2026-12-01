@@ -70,10 +70,11 @@ const SCHEMA: &str = "
     CREATE TABLE smart_set (id TEXT PRIMARY KEY, name TEXT NOT NULL, query TEXT NOT NULL, created_at INTEGER NOT NULL);
     CREATE TABLE deleted_tag (id TEXT PRIMARY KEY);
     CREATE TABLE face_alias (alias TEXT PRIMARY KEY, id TEXT NOT NULL);
+    CREATE TABLE family_note (family TEXT PRIMARY KEY, note TEXT NOT NULL);
 ";
 
 const TABLES: &[&str] =
-    &["collection_face", "face_tag", "face_version", "face", "collection", "tag", "smart_set", "deleted_tag", "face_alias"];
+    &["collection_face", "face_tag", "face_version", "face", "collection", "tag", "smart_set", "deleted_tag", "face_alias", "family_note"];
 
 /// What replaying needs to know about this computer.
 pub struct Here<'a> {
@@ -216,6 +217,13 @@ impl Db {
         self.pairs("SELECT tag_id, face_id FROM face_tag")
     }
 
+    /// family name → note
+    pub fn notes(&self) -> R<HashMap<String, String>> {
+        let mut stmt = self.conn.prepare("SELECT family, note FROM family_note").map_err(err)?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
     fn pairs(&self, sql: &str) -> R<HashMap<String, Vec<String>>> {
         let mut stmt = self.conn.prepare(sql).map_err(err)?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(err)?;
@@ -344,6 +352,17 @@ fn apply(tx: &Transaction, op: &Op, here: &Here) -> rusqlite::Result<()> {
         }
         Op::SetDelete { id } => {
             tx.execute("DELETE FROM smart_set WHERE id = ?1", [id])?;
+        }
+        Op::FamilyNote { family, note } => {
+            if note.is_empty() {
+                tx.execute("DELETE FROM family_note WHERE family = ?1", [family])?;
+            } else {
+                tx.execute(
+                    "INSERT INTO family_note (family, note) VALUES (?1, ?2)
+                     ON CONFLICT(family) DO UPDATE SET note = excluded.note",
+                    [family, note],
+                )?;
+            }
         }
     }
     Ok(())
