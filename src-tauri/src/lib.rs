@@ -1,6 +1,7 @@
 mod activation;
 mod bridge;
 mod db;
+mod documents;
 mod fonts;
 mod google;
 mod insights;
@@ -10,6 +11,7 @@ mod machine;
 mod model;
 mod plugin_api;
 mod plugin_install;
+mod versions;
 
 use library::journal::Op;
 use library::{manage, OpenLibrary};
@@ -32,6 +34,8 @@ struct AppState {
     system: RwLock<Option<Arc<SystemScan>>>,
     /// Libraries the OS asked to open, until the interface takes them.
     pending_open: Mutex<Vec<String>>,
+    /// The fonts of the documents the plugins reported.
+    documents: Mutex<documents::Documents>,
 }
 
 struct SystemScan {
@@ -127,6 +131,7 @@ impl AppState {
             library: RwLock::new(Arc::new(library)),
             system: RwLock::new(None),
             pending_open: Mutex::default(),
+            documents: Mutex::default(),
         })
     }
 
@@ -652,6 +657,12 @@ fn bridge_apps() -> Vec<bridge::ConnectedApp> {
     bridge::global().connected(Instant::now())
 }
 
+/// The fonts of the documents the plugins reported lately, most recent first.
+#[tauri::command]
+fn document_reports(state: State<'_, AppState>) -> Vec<documents::Report> {
+    state.documents.lock().unwrap_or_else(|p| p.into_inner()).reports()
+}
+
 #[tauri::command]
 async fn bridge_apply(app: AppHandle, client: String, ps_name: String) -> CmdResult<u64> {
     tauri::async_runtime::spawn_blocking(move || plugin_api::apply_font(&app.state::<AppState>(), &client, &ps_name))
@@ -750,6 +761,7 @@ pub fn run() {
             remove_families,
             set_activation,
             deactivate_all,
+            document_reports,
             take_pending_open,
             libraries::list_libraries,
             libraries::create_library,

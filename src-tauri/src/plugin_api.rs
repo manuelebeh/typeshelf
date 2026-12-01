@@ -6,9 +6,12 @@
 //! own host names (no DNS rebinding), must not carry a web `Origin`, and activation needs
 //! a custom header, which browsers only send after a CORS preflight that is never granted.
 
+use crate::activation::Activator;
 use crate::bridge::{self, Outcome, Selection};
+use crate::documents::{Change, DocumentFont};
 use crate::library::manage;
 use crate::model::{Face, Scope};
+use crate::versions::{self, Fit};
 use crate::{activation, current, fonts, google, google_cache, import_blocking, machine, now, system_scan, AppState};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -62,19 +65,10 @@ pub fn configure(enabled: bool, allow_google: bool) -> ApiStatus {
     status()
 }
 
-/// What a plugin request changed, shown to the user by the main window.
-#[derive(Serialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct Activity {
-    client: String,
-    activated: Vec<String>,
-    missing: Vec<String>,
-}
-
 /// What a request asks of the main window.
 #[derive(Clone, Debug)]
 pub enum Event {
-    Activity(Activity),
+    Document(Box<Change>),
     Bridge(Box<Outcome>),
 }
 
@@ -110,6 +104,18 @@ pub struct FontResult {
     pub name: String,
     /// "system" | "active" | "activated" | "missing" | "error"
     pub status: &'static str,
+    /// Version of the copy in use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// Version the document was made with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wanted_version: Option<String>,
+    /// The copy in use is not of that version.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub version_mismatch: bool,
+    /// Version turned off so that the right one could be used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub family: Option<String>,
     /// "library" or "google" for fonts activated by this request.
@@ -121,13 +127,71 @@ pub struct FontResult {
 
 impl FontResult {
     fn new(name: &str, status: &'static str) -> Self {
-        FontResult { name: name.to_string(), status, family: None, source: None, message: None }
+        FontResult {
+            name: name.to_string(),
+            status,
+            version: None,
+            wanted_version: None,
+            version_mismatch: false,
+            replaced: None,
+            family: None,
+            source: None,
+            message: None,
+        }
+    }
+}
+
+/// A font a document needs: its PostScript name, or an object that says more.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(untagged)]
+enum Asked {
+    Name(String),
+    Detailed {
+        name: String,
+        #[serde(default)]
+        version: Option<String>,
+        /// What the application says: it has the font, or it does not. Absent when it cannot tell.
+        #[serde(default)]
+        installed: Option<bool>,
+        /// The application lists it, but its list may be stale.
+        #[serde(default, rename = "appLists")]
+        app_lists: bool,
+    },
+}
+
+/// A font to resolve: PostScript name and, when the document tells, its version.
+#[derive(Clone, Debug, Default)]
+pub struct Wanted {
+    pub name: String,
+    pub version: Option<String>,
+    installed: Option<bool>,
+    app_lists: bool,
+}
+
+impl Wanted {
+    pub fn named(name: &str) -> Self {
+        Wanted { name: name.to_string(), ..Default::default() }
+    }
+}
+
+impl From<Asked> for Wanted {
+    fn from(asked: Asked) -> Self {
+        match asked {
+            Asked::Name(name) => Wanted::named(&name),
+            Asked::Detailed { name, version, installed, app_lists } => {
+                let version = version.map(|v| bridge::clip(&v, 100)).filter(|v| versions::key(v).is_some());
+                Wanted { name, version, installed, app_lists }
+            }
+        }
     }
 }
 
 #[derive(Deserialize)]
 struct StatusRequest {
-    fonts: Vec<String>,
+    fonts: Vec<Asked>,
+    /// With a document name, the fonts are all of its fonts: Typeshelf keeps the report.
+    #[serde(default)]
+    document: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -138,11 +202,22 @@ pub struct FontStatus {
     pub available: bool,
     /// Recorded in the Typeshelf library, so it can be activated without a download.
     pub in_library: bool,
+    /// Version of the copy in use, or of the one that would be.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The copy in use is not of the version asked.
+    pub other_version: bool,
+    /// Activating would put the right version in its place.
+    pub can_match: bool,
+    #[serde(skip)]
+    family: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct ActivateRequest {
-    fonts: Vec<String>,
+    fonts: Vec<Asked>,
+    #[serde(default)]
+    document: Option<String>,
     #[serde(default)]
     scope: Option<String>,
     #[serde(default = "yes")]
@@ -225,8 +300,8 @@ fn serve(app: &AppHandle, server: tiny_http::Server) {
             )
         };
         match event {
-            Some(Event::Activity(activity)) => {
-                let _ = app.emit("plugin-activity", activity);
+            Some(Event::Document(change)) => {
+                let _ = app.emit("document-fonts", change);
             }
             Some(Event::Bridge(outcome)) => {
                 // A selection sent from the plugin's panel is looked at in Typeshelf.
@@ -296,9 +371,9 @@ pub fn route(state: &AppState, req: &Request) -> (u16, Value, Option<Event>) {
     match (req.method, path) {
         ("GET", "/v1/status") => (200, json!({ "app": "Typeshelf", "version": env!("CARGO_PKG_VERSION"), "api": 1 }), None),
         ("POST", "/v1/fonts/status") => {
-            if req.client.is_none_or(|c| c.trim().is_empty()) {
+            let Some(client) = req.client.map(|c| bridge::clip(c, 60)).filter(|c| !c.is_empty()) else {
                 return (403, error("Missing X-Typeshelf-Client header"), None);
-            }
+            };
             let body: StatusRequest = match serde_json::from_str(req.body) {
                 Ok(b) => b,
                 Err(e) => return (400, error(&format!("Invalid JSON body: {e}")), None),
@@ -306,10 +381,16 @@ pub fn route(state: &AppState, req: &Request) -> (u16, Value, Option<Event>) {
             if body.fonts.len() > MAX_FONTS {
                 return (400, error("Too many fonts in a single request"), None);
             }
-            (200, json!({ "results": font_status(state, &body.fonts) }), None)
+            let wanted: Vec<Wanted> = body.fonts.into_iter().map(Wanted::from).collect();
+            let results = font_status(state, &wanted);
+            let change = document_name(body.document).map(|document| {
+                let fonts = wanted.iter().zip(&results).map(|(w, r)| status_report(w, r)).collect();
+                documents(state).check(&client, &document, fonts, now())
+            });
+            (200, json!({ "results": results }), change.map(|c| Event::Document(Box::new(c))))
         }
         ("POST", "/v1/fonts/activate") => {
-            let Some(client) = req.client.filter(|c| !c.trim().is_empty()) else {
+            let Some(client) = req.client.map(|c| bridge::clip(c, 60)).filter(|c| !c.is_empty()) else {
                 return (403, error("Missing X-Typeshelf-Client header"), None);
             };
             let body: ActivateRequest = match serde_json::from_str(req.body) {
@@ -321,15 +402,12 @@ pub fn route(state: &AppState, req: &Request) -> (u16, Value, Option<Event>) {
             }
             let scope = if body.scope.as_deref() == Some("persistent") { Scope::Persistent } else { Scope::Temporary };
             let google = body.google && ALLOW_GOOGLE.load(Ordering::Relaxed);
-            let results = activate_fonts(state, &body.fonts, scope, google);
-            let pick = |status: &str| results.iter().filter(|r| r.status == status).map(|r| r.name.clone()).collect::<Vec<_>>();
-            let (activated, missing) = (pick("activated"), pick("missing"));
-            let activity = (!activated.is_empty() || !missing.is_empty()).then(|| Activity {
-                client: client.chars().take(60).collect(),
-                activated,
-                missing,
-            });
-            (200, json!({ "results": results }), activity.map(Event::Activity))
+            let wanted: Vec<Wanted> = body.fonts.into_iter().map(Wanted::from).collect();
+            let results = activate_fonts(state, &wanted, scope, google);
+            let changed = results.iter().any(|r| r.status == "activated" || r.replaced.is_some());
+            let fonts = results.iter().map(activation_report).collect();
+            let change = documents(state).activated(&client, document_name(body.document).as_deref(), fonts, changed, now());
+            (200, json!({ "results": results }), Some(Event::Document(Box::new(change))))
         }
         ("POST", "/v1/bridge/poll") => with_body(req, |client, body: PollRequest| {
             let commands = bridge::global().poll(Instant::now(), &client, body.document.as_deref(), &body.can);
@@ -365,6 +443,57 @@ pub fn route(state: &AppState, req: &Request) -> (u16, Value, Option<Event>) {
     }
 }
 
+fn documents(state: &AppState) -> std::sync::MutexGuard<'_, crate::documents::Documents> {
+    state.documents.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn document_name(name: Option<String>) -> Option<String> {
+    name.map(|n| bridge::clip(&n, 200)).filter(|n| !n.is_empty())
+}
+
+fn status_report(wanted: &Wanted, status: &FontStatus) -> DocumentFont {
+    // A font the application has, or may keep to itself, is not reported missing.
+    let in_app = wanted.installed == Some(true) || (wanted.installed.is_none() && wanted.app_lists && !status.in_library);
+    let state = match (status.other_version, status.available || in_app, status.in_library) {
+        (true, ..) => "otherVersion",
+        (_, true, _) => "available",
+        (_, _, true) => "inactive",
+        _ => "missing",
+    };
+    DocumentFont {
+        name: status.name.clone(),
+        state,
+        family: status.family.clone(),
+        version: status.version.clone(),
+        wanted_version: wanted.version.clone(),
+        in_library: status.in_library,
+        ..Default::default()
+    }
+}
+
+fn activation_report(result: &FontResult) -> DocumentFont {
+    let state = match result.status {
+        "error" => "error",
+        "missing" => "missing",
+        _ if result.version_mismatch => "otherVersion",
+        "activated" => "activated",
+        _ if result.replaced.is_some() => "activated",
+        _ => "available",
+    };
+    DocumentFont {
+        name: result.name.clone(),
+        state,
+        family: result.family.clone(),
+        version: result.version.clone(),
+        wanted_version: result.wanted_version.clone(),
+        replaced: result.replaced.clone(),
+        source: result.source.or((state == "activated").then_some("library")),
+        // Whatever is not missing from here came from a library or the system.
+        in_library: result.family.is_some() && result.status != "missing",
+        message: result.message.clone(),
+    }
+}
+
 /// Reads a bridge request: it must name its client and carry a JSON body.
 fn with_body<T: serde::de::DeserializeOwned>(
     req: &Request,
@@ -383,7 +512,7 @@ fn with_body<T: serde::de::DeserializeOwned>(
 pub fn apply_font(state: &AppState, client: &str, ps_name: &str) -> Result<u64, String> {
     // Nothing is activated for an application that cannot take the font.
     bridge::global().can(Instant::now(), client, bridge::APPLY)?;
-    let result = activate_fonts(state, &[ps_name.to_string()], Scope::Temporary, false).pop().ok_or("No font given")?;
+    let result = activate_fonts(state, &[Wanted::named(ps_name)], Scope::Temporary, false).pop().ok_or("No font given")?;
     match result.status {
         "missing" => Err(format!("{ps_name} is not on this computer")),
         "error" => Err(result.message.unwrap_or_else(|| format!("{ps_name} could not be activated"))),
@@ -439,92 +568,276 @@ fn library_faces(state: &AppState) -> Vec<Face> {
     faces
 }
 
-/// Read-only: which of these fonts can already be used, and which the library holds.
-pub fn font_status(state: &AppState, names: &[String]) -> Vec<FontStatus> {
+/// Everything here that carries a PostScript name.
+struct Copies<'a> {
+    /// In the fonts folders of the OS: always active, never touched.
+    system: Vec<&'a Face>,
+    /// Recorded in a library: Typeshelf turns them on and off.
+    managed: Vec<&'a Face>,
+}
+
+/// Exact PostScript names first, whatever the case otherwise.
+fn named<'a>(faces: &[&'a Face], name: &str) -> Vec<&'a Face> {
+    let exact: Vec<&Face> = faces.iter().filter(|f| f.ps_name == name).copied().collect();
+    if !exact.is_empty() {
+        return exact;
+    }
+    faces.iter().filter(|f| f.ps_name.eq_ignore_ascii_case(name)).copied().collect()
+}
+
+fn copies<'a>(name: &str, library: &'a [Face], scan: &'a [Face]) -> Copies<'a> {
+    let (mut system, managed): (Vec<&Face>, Vec<&Face>) =
+        named(&library.iter().collect::<Vec<_>>(), name).into_iter().partition(|f| fonts::is_system_path(Path::new(&f.path)));
+    for face in named(&scan.iter().collect::<Vec<_>>(), name) {
+        // Linux links activated fonts into the user folder: those are not installed ones.
+        if fonts::is_system_path(Path::new(&face.path)) && !system.iter().any(|f| f.path == face.path) {
+            system.push(face);
+        }
+    }
+    Copies { system, managed }
+}
+
+/// The copy to use: of the wanted version when there is one, already active when possible,
+/// otherwise the first found.
+fn pick_copy<'a>(copies: &[&'a Face], wanted: Option<&str>, active: impl Fn(&Face) -> bool) -> Option<&'a Face> {
+    let score = |f: &Face| (versions::fit(wanted, f.version.as_deref()), active(f));
+    copies.iter().copied().reduce(|best, face| if score(face) > score(best) { face } else { best })
+}
+
+fn differs(wanted: Option<&str>, face: &Face) -> bool {
+    versions::fit(wanted, face.version.as_deref()) == Fit::Different
+}
+
+fn scope_of(state: &AppState, path: &str) -> Scope {
+    machine(state).scope_of(path).unwrap_or(Scope::None)
+}
+
+/// Read-only: which of these fonts can already be used, in which version, and which the library holds.
+pub fn font_status(state: &AppState, wanted: &[Wanted]) -> Vec<FontStatus> {
     let scan = system_scan(state);
     let system: HashSet<&str> = scan.unique.iter().map(|f| f.ps_name.as_str()).collect();
     let library = library_faces(state);
-    let machine = machine(state);
-    names
+    wanted
         .iter()
-        .map(|name| {
-            let face = library.iter().find(|f| f.ps_name.eq_ignore_ascii_case(name));
-            let active = face
-                .is_some_and(|f| fonts::is_system_path(Path::new(&f.path)) || machine.scope_of(&f.path).is_ok_and(|s| s != Scope::None));
-            FontStatus { name: name.clone(), available: active || os_has(name, &system), in_library: face.is_some() }
+        .map(|Wanted { name, version, .. }| {
+            let version = version.as_deref();
+            let found = copies(name, &library, &scan.all);
+            let active = |f: &Face| scope_of(state, &f.path) != Scope::None;
+            let on: Vec<&Face> = found.managed.iter().copied().filter(|f| active(f)).collect();
+            let in_use = pick_copy(&found.system, version, |_| true).or_else(|| pick_copy(&on, version, |_| true));
+            let best = in_use.or_else(|| pick_copy(&found.managed, version, active));
+            let other_version = in_use.is_some_and(|f| differs(version, f));
+            let can_match = other_version
+                && found.system.is_empty()
+                && found.managed.iter().any(|f| versions::fit(version, f.version.as_deref()) == Fit::Exact);
+            FontStatus {
+                name: name.clone(),
+                available: in_use.is_some() || os_has(name, &system),
+                in_library: !found.managed.is_empty() || library.iter().any(|f| f.ps_name.eq_ignore_ascii_case(name)),
+                version: best.and_then(|f| f.version.clone()),
+                other_version,
+                can_match,
+                family: best.map(|f| f.family.clone()),
+            }
         })
         .collect()
 }
 
-fn activate_path(state: &AppState, path: &str, scope: Scope) -> Result<(), String> {
+fn activate_path(state: &AppState, system: &Activator, path: &str, scope: Scope) -> Result<(), String> {
     let machine = machine(state);
     let previous = machine.scope_of(path)?;
-    activation::activate(Path::new(path), scope, previous)?;
+    if previous != scope {
+        if previous != Scope::None {
+            (system.off)(Path::new(path), previous)?;
+        }
+        if scope != Scope::None {
+            (system.on)(Path::new(path), scope)?;
+        }
+    }
     machine.set_scope(path, scope)
 }
 
-/// Resolves each PostScript name: installed on the system, already active, activated from
-/// the library, or downloaded from Google Fonts when the family is in the catalogue.
-pub fn activate_fonts(state: &AppState, names: &[String], scope: Scope, google: bool) -> Vec<FontResult> {
-    let mut wanted: Vec<String> = Vec::new();
-    for name in names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
-        if !wanted.iter().any(|w| w == name) {
-            wanted.push(name.to_string());
+/// The PostScript names a font file holds.
+fn names_in(path: &str, library: &[Face]) -> BTreeSet<String> {
+    let read = fonts::scan(Path::new(path), 0).unwrap_or_default();
+    let recorded = library.iter().filter(|f| f.path == path).map(|f| f.ps_name.clone());
+    read.into_iter().filter(|f| !f.family.starts_with('.')).map(|f| f.ps_name).chain(recorded).collect()
+}
+
+/// What to do for one font: the file to turn on, and the files of other versions to turn off.
+struct Choice {
+    result: FontResult,
+    /// The file the font comes from.
+    path: Option<String>,
+    activate: bool,
+    others: Vec<(String, Option<String>)>,
+}
+
+fn choose(state: &AppState, wanted: &Wanted, library: &[Face], scan: &[Face], system_names: &HashSet<&str>) -> Option<Choice> {
+    let Wanted { name, version, .. } = wanted;
+    let version = version.as_deref();
+    let found = copies(name, library, scan);
+    let active = |f: &Face| scope_of(state, &f.path) != Scope::None;
+    // An installed copy is in use whatever Typeshelf does, unless the right one is already on.
+    let managed_match =
+        pick_copy(&found.managed, version, active).filter(|f| active(f) && versions::fit(version, f.version.as_deref()) == Fit::Exact);
+    let installed = pick_copy(&found.system, version, |_| true).filter(|f| !differs(version, f) || managed_match.is_none());
+    let face = installed.or_else(|| pick_copy(&found.managed, version, active));
+    let Some(face) = face else {
+        return os_has(name, system_names).then(|| Choice {
+            result: FontResult { wanted_version: wanted.version.clone(), ..FontResult::new(name, "system") },
+            path: None,
+            activate: false,
+            others: Vec::new(),
+        });
+    };
+    let status = match () {
+        _ if installed.is_some() => "system",
+        _ if active(face) => "active",
+        _ => "activated",
+    };
+    let mismatch = differs(version, face);
+    // Another version is only turned off for a copy that is surely the right one, or as good.
+    let others = match version {
+        Some(_) if !mismatch => found
+            .managed
+            .iter()
+            .filter(|f| f.path != face.path && active(f) && differs(version, f))
+            .map(|f| (f.path.clone(), f.version.clone()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let message = mismatch.then(|| {
+        let (asked, got) = (version.and_then(versions::key).unwrap_or_default(), face.version.as_deref().and_then(versions::key));
+        format!("The document uses version {asked}, this is version {}", got.unwrap_or_default())
+    });
+    Some(Choice {
+        result: FontResult {
+            family: Some(face.family.clone()),
+            source: (status == "activated").then_some("library"),
+            version: face.version.clone(),
+            wanted_version: wanted.version.clone(),
+            version_mismatch: mismatch,
+            message,
+            ..FontResult::new(name, status)
+        },
+        path: Some(face.path.clone()),
+        activate: status == "activated",
+        others,
+    })
+}
+
+/// Turns off the other versions of a font, when nothing else would be lost with them. Returns
+/// what was turned off, with its scope.
+fn turn_off_others(
+    state: &AppState,
+    system: &Activator,
+    choice: &Choice,
+    library: &[Face],
+    chosen: &BTreeSet<String>,
+) -> Result<Vec<(String, Scope)>, String> {
+    let Some(path) = &choice.path else { return Ok(Vec::new()) };
+    let mut done = Vec::new();
+    for (other, _) in &choice.others {
+        let scope = scope_of(state, other);
+        // A collection may also hold styles the new file does not have.
+        if scope == Scope::None || chosen.contains(other) || !names_in(other, library).is_subset(&names_in(path, library)) {
+            continue;
+        }
+        activate_path(state, system, other, Scope::None)?;
+        done.push((other.clone(), scope));
+    }
+    Ok(done)
+}
+
+/// Resolves each font: installed on the system, already active, activated from the library (in
+/// the version asked when it is there, in place of another one Typeshelf had turned on), or
+/// downloaded from Google Fonts when the family is in the catalogue.
+pub fn activate_fonts(state: &AppState, fonts: &[Wanted], scope: Scope, google: bool) -> Vec<FontResult> {
+    activate_with(state, &Activator::SYSTEM, fonts, scope, google)
+}
+
+fn activate_with(state: &AppState, activator: &Activator, fonts: &[Wanted], scope: Scope, google: bool) -> Vec<FontResult> {
+    let mut wanted: Vec<Wanted> = Vec::new();
+    for font in fonts {
+        let name = font.name.trim();
+        if !name.is_empty() && !wanted.iter().any(|w| w.name == name) {
+            wanted.push(Wanted { name: name.to_string(), ..font.clone() });
         }
     }
     let scan = system_scan(state);
     let system: HashSet<&str> = scan.unique.iter().map(|f| f.ps_name.as_str()).collect();
     let mut results: BTreeMap<String, FontResult> = BTreeMap::new();
-    let mut to_activate: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut missing: Vec<String> = Vec::new();
 
     let library = library_faces(state);
-    for name in &wanted {
-        let face = library.iter().find(|f| &f.ps_name == name).or_else(|| library.iter().find(|f| f.ps_name.eq_ignore_ascii_case(name)));
-        match face {
-            Some(face) if fonts::is_system_path(Path::new(&face.path)) => {
-                results.insert(name.clone(), FontResult { family: Some(face.family.clone()), ..FontResult::new(name, "system") });
-            }
-            Some(face) => {
-                let current = machine(state).scope_of(&face.path).unwrap_or(Scope::None);
-                let status = if current == Scope::None { "activated" } else { "active" };
-                if current == Scope::None {
-                    to_activate.entry(face.path.clone()).or_default().push(name.clone());
-                }
-                let source = (status == "activated").then_some("library");
-                results.insert(name.clone(), FontResult { family: Some(face.family.clone()), source, ..FontResult::new(name, status) });
-            }
-            None if os_has(name, &system) => {
-                results.insert(name.clone(), FontResult::new(name, "system"));
-            }
-            None => missing.push(name.clone()),
+    let mut choices: Vec<Choice> = Vec::new();
+    for font in &wanted {
+        match choose(state, font, &library, &scan.all, &system) {
+            Some(choice) => choices.push(choice),
+            None => missing.push(font.name.clone()),
         }
     }
+    let chosen: BTreeSet<String> = choices.iter().filter_map(|c| c.path.clone()).collect();
 
-    for (path, names) in &to_activate {
-        if let Err(e) = activate_path(state, path, scope) {
-            for name in names {
-                if let Some(r) = results.get_mut(name) {
-                    r.status = "error";
-                    r.source = None;
-                    r.message = Some(e.clone());
+    // One file may answer several fonts: it is turned on once, with the strongest scope asked.
+    let mut done: BTreeMap<String, Result<(), String>> = BTreeMap::new();
+    for choice in &mut choices {
+        let outcome = turn_off_others(state, activator, choice, &library, &chosen).and_then(|off| {
+            if let Some((path, _)) = off.first() {
+                let version = choice.others.iter().find(|(p, _)| p == path).and_then(|(_, v)| v.clone());
+                choice.result.replaced = version.or_else(|| Some(String::new()));
+            }
+            let Some(path) = choice.path.clone().filter(|_| choice.result.status != "system") else { return Ok(()) };
+            // What was permanent stays permanent.
+            let kept = off.iter().any(|(_, s)| *s == Scope::Persistent);
+            let scope = if kept { Scope::Persistent } else { scope };
+            let outcome = match done.get(&path) {
+                Some(outcome) if !kept => outcome.clone(),
+                _ if choice.activate || kept => activate_path(state, activator, &path, scope),
+                _ => Ok(()),
+            };
+            done.insert(path, outcome.clone());
+            if outcome.is_err() {
+                for (other, scope) in &off {
+                    let _ = activate_path(state, activator, other, *scope);
                 }
             }
+            outcome
+        });
+        let mut result = choice.result.clone();
+        if let Err(e) = outcome {
+            (result.status, result.source, result.replaced, result.message) = ("error", None, None, Some(e));
         }
+        results.insert(result.name.clone(), result);
     }
 
     if google && !missing.is_empty() {
-        missing = fetch_from_google(state, missing, scope, &mut results);
+        let asked = wanted.iter().filter_map(|w| Some((w.name.clone(), w.version.clone()?))).collect();
+        missing = fetch_from_google(state, missing, &asked, scope, &mut results);
     }
     for name in missing {
         results.entry(name.clone()).or_insert_with(|| FontResult::new(&name, "missing"));
     }
     activation::finish_batch();
-    wanted.iter().filter_map(|n| results.remove(n)).collect()
+    wanted
+        .iter()
+        .filter_map(|w| {
+            let mut result = results.remove(&w.name)?;
+            result.wanted_version = w.version.clone();
+            Some(result)
+        })
+        .collect()
 }
 
 /// Downloads the Google families that match missing names; returns the names still missing.
-fn fetch_from_google(state: &AppState, missing: Vec<String>, scope: Scope, results: &mut BTreeMap<String, FontResult>) -> Vec<String> {
+fn fetch_from_google(
+    state: &AppState,
+    missing: Vec<String>,
+    asked: &BTreeMap<String, String>,
+    scope: Scope,
+    results: &mut BTreeMap<String, FontResult>,
+) -> Vec<String> {
     let Ok(catalog) = google::catalog(&google_cache(state), false, now()) else {
         return missing;
     };
@@ -564,15 +877,26 @@ fn fetch_from_google(state: &AppState, missing: Vec<String>, scope: Scope, resul
                 continue;
             }
         };
-        let errors: Vec<String> = paths.iter().filter_map(|p| activate_path(state, p, scope).err()).collect();
+        let errors: Vec<String> = paths.iter().filter_map(|p| activate_path(state, &Activator::SYSTEM, p, scope).err()).collect();
         let library = current(state).lock().faces().unwrap_or_default();
         let known: BTreeSet<&str> = library.iter().filter(|f| paths.contains(&f.path)).map(|f| f.ps_name.as_str()).collect();
+        let version_of = |name: &str| {
+            library.iter().find(|f| paths.contains(&f.path) && f.ps_name.eq_ignore_ascii_case(name)).and_then(|f| f.version.clone())
+        };
         for name in names {
             let found = known.contains(name.as_str()) || known.iter().any(|k| k.eq_ignore_ascii_case(&name));
             let result = if !errors.is_empty() {
                 FontResult { family: Some(family.clone()), message: Some(errors.join("; ")), ..FontResult::new(&name, "error") }
             } else if found {
-                FontResult { family: Some(family.clone()), source: Some("google"), ..FontResult::new(&name, "activated") }
+                let version = version_of(&name);
+                let wanted = asked.get(&name).map(String::as_str);
+                FontResult {
+                    version_mismatch: versions::fit(wanted, version.as_deref()) == Fit::Different,
+                    version,
+                    family: Some(family.clone()),
+                    source: Some("google"),
+                    ..FontResult::new(&name, "activated")
+                }
             } else {
                 FontResult {
                     family: Some(family.clone()),
@@ -610,10 +934,10 @@ mod tests {
         });
     }
 
-    fn activity(event: Option<Event>) -> Activity {
+    fn change(event: Option<Event>) -> Change {
         match event {
-            Some(Event::Activity(activity)) => activity,
-            other => panic!("not an activity: {other:?}"),
+            Some(Event::Document(change)) => *change,
+            other => panic!("not a document: {other:?}"),
         }
     }
 
@@ -647,7 +971,7 @@ mod tests {
         let (code, value, event) = route(&state, &figma("POST", "/v1/figma/fonts/activate", &body));
         assert_eq!(code, 200);
         assert_eq!(value["results"][0]["status"], "missing");
-        assert_eq!(activity(event).client, "Figma");
+        assert_eq!(change(event).report.client, "Figma");
         assert_eq!(route(&state, &figma("POST", "/v1/figma/fonts/status", &body)).0, 200);
         assert_eq!(route(&state, &figma("GET", "/v1/figma/nope", "")).0, 404);
     }
@@ -683,7 +1007,9 @@ mod tests {
         if installed.is_some() {
             assert_eq!(results[1]["status"], "system");
         }
-        assert_eq!(activity(event).missing, ["Nonexistent-Font-123"]);
+        let change = change(event);
+        assert!(change.open && !change.activated);
+        assert_eq!((change.report.fonts[0].name.as_str(), change.report.fonts[0].state), ("Nonexistent-Font-123", "missing"));
     }
 
     #[test]
@@ -771,6 +1097,116 @@ mod tests {
         assert_eq!(bridge::global().backdrop(id), Some((b"\x89PNG\r\n\x1a\n".to_vec(), "image/png")));
     }
 
+    fn face(path: &Path, ps_name: &str, version: &str) -> Face {
+        serde_json::from_value(json!({
+            "id": path, "path": path, "faceIndex": 0, "psName": ps_name, "family": "Typeshelf Versions",
+            "style": "Regular", "fullName": "Typeshelf Versions", "weight": 400, "width": 5, "italic": false, "mono": false,
+            "classification": "sans", "version": version, "designer": null, "manufacturer": null, "license": null,
+            "copyright": null, "glyphCount": 1, "variable": false, "features": [], "starred": false, "addedAt": 0,
+            "available": true, "importedOn": null
+        }))
+        .unwrap()
+    }
+
+    /// Versions 1 and 2 of one font. A library holds one copy per name: they are in two.
+    fn two_versions(ps_name: &str) -> (AppState, [String; 2]) {
+        let data = std::env::temp_dir().join(format!("typeshelf-api-{}", uuid::Uuid::new_v4()));
+        let state = AppState::for_tests(&data);
+        let add = |version: &str, file: &str| {
+            let path = current(&state).fonts_dir().join(file);
+            std::fs::write(&path, b"font").unwrap();
+            current(&state).lock().add_faces(&[face(&path, ps_name, version)]).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let first = add("Version 1.000", "v1.ttf");
+        crate::libraries::create(&state, data.join("Other")).unwrap();
+        let second = add("Version 2.000;PS 2.0", "v2.ttf");
+        (state, [first, second])
+    }
+
+    fn wanted(name: &str, version: &str) -> Wanted {
+        Wanted { version: Some(version.into()), ..Wanted::named(name) }
+    }
+
+    /// Nothing is registered with the system.
+    const NOTHING: Activator = Activator { on: &|_, _| Ok(()), off: &|_, _| Ok(()) };
+
+    #[test]
+    fn picks_the_right_version_then_the_active_copy() {
+        let (a, b, c) = (face(Path::new("/a"), "X", "1.0"), face(Path::new("/b"), "X", "2.0"), face(Path::new("/c"), "X", "2.0"));
+        let copies = [&a, &b, &c];
+        let pick = |version, on: &str| pick_copy(&copies, version, |f| f.path == on).unwrap().path.clone();
+        assert_eq!(pick(Some("2"), ""), "/b");
+        assert_eq!(pick(Some("2"), "/c"), "/c");
+        assert_eq!(pick(Some("2"), "/a"), "/b", "the version counts before being active");
+        assert_eq!(pick(None, "/c"), "/c");
+        assert_eq!(pick(None, ""), "/a");
+        assert_eq!(pick(Some("3"), "/b"), "/b");
+    }
+
+    #[test]
+    fn activates_the_version_the_document_uses_in_place_of_another() {
+        let name = "TypeshelfVersions-Regular";
+        let (state, [v1, v2]) = two_versions(name);
+        let on = |fonts: &[Wanted]| activate_with(&state, &NOTHING, fonts, Scope::Temporary, false).remove(0);
+
+        let first = on(&[wanted(name, "1.0")]);
+        assert_eq!((first.status, first.version_mismatch, scope_of(&state, &v1)), ("activated", false, Scope::Temporary));
+        // Without a version, the copy that is on stays the only one.
+        assert_eq!(on(&[Wanted::named(name)]).status, "active");
+        assert_eq!(scope_of(&state, &v2), Scope::None);
+
+        let status = font_status(&state, &[wanted(name, "2.0")]).remove(0);
+        assert!(status.other_version && status.can_match && status.available);
+
+        let second = on(&[wanted(name, "2.0")]);
+        assert_eq!((second.status, second.replaced.as_deref()), ("activated", Some("Version 1.000")));
+        assert_eq!((scope_of(&state, &v1), scope_of(&state, &v2)), (Scope::None, Scope::Temporary));
+
+        // No copy of that version: what is on stays, and the difference is told.
+        let other = on(&[wanted(name, "3.0")]);
+        assert_eq!((other.status, other.version_mismatch, other.replaced), ("active", true, None));
+        assert!(other.message.unwrap().contains("version 3"));
+        assert_eq!(scope_of(&state, &v2), Scope::Temporary);
+    }
+
+    #[test]
+    fn a_permanent_activation_stays_permanent_and_a_failure_changes_nothing() {
+        let name = "TypeshelfKept-Regular";
+        let (state, [v1, v2]) = two_versions(name);
+        activate_path(&state, &NOTHING, &v1, Scope::Persistent).unwrap();
+
+        let refusing =
+            Activator { on: &|path, _| if path.ends_with("v2.ttf") { Err("refused".into()) } else { Ok(()) }, off: &|_, _| Ok(()) };
+        let failed = activate_with(&state, &refusing, &[wanted(name, "2.0")], Scope::Temporary, false).remove(0);
+        assert_eq!((failed.status, failed.replaced), ("error", None));
+        assert_eq!((scope_of(&state, &v1), scope_of(&state, &v2)), (Scope::Persistent, Scope::None));
+
+        activate_with(&state, &NOTHING, &[wanted(name, "2.0")], Scope::Temporary, false);
+        assert_eq!((scope_of(&state, &v1), scope_of(&state, &v2)), (Scope::None, Scope::Persistent));
+    }
+
+    #[test]
+    fn keeps_the_report_of_a_document_and_accepts_both_forms_of_fonts() {
+        let (state, _) = two_versions("TypeshelfReport-Regular");
+        let body = json!({ "document": "poster.ai", "fonts": [
+            { "name": "TypeshelfReport-Regular", "version": "2.0", "installed": false },
+            "Nonexistent-Font-123",
+            { "name": "App-Private-Font", "installed": null, "appLists": true },
+        ] })
+        .to_string();
+        let send = || route(&state, &req("POST", "/v1/fonts/status", &body));
+        let (code, value, event) = send();
+        assert_eq!(code, 200);
+        assert_eq!(value["results"][0]["version"], "Version 2.000;PS 2.0");
+        let first = change(event);
+        assert!(first.open);
+        assert_eq!(first.report.document.as_deref(), Some("poster.ai"));
+        assert_eq!(first.report.fonts.iter().map(|f| f.state).collect::<Vec<_>>(), ["inactive", "missing", "available"]);
+        assert!(!change(send().2).open, "already shown");
+        assert_eq!(documents(&state).reports().len(), 1);
+    }
+
     #[test]
     fn plugin_api_finds_fonts_in_other_libraries() {
         let data = std::env::temp_dir().join(format!("typeshelf-api-{}", uuid::Uuid::new_v4()));
@@ -790,10 +1226,10 @@ mod tests {
         assert!(current(&state).lock().faces().unwrap().is_empty());
 
         let names = [face.ps_name.clone()];
-        assert!(font_status(&state, &names)[0].in_library);
+        assert!(font_status(&state, &names.clone().map(|n| Wanted::named(&n)))[0].in_library);
         // A file that is not there is as good as not in the library.
         std::fs::remove_file(&font).unwrap();
-        assert!(!font_status(&state, &names)[0].in_library);
+        assert!(!font_status(&state, &names.map(|n| Wanted::named(&n)))[0].in_library);
         let _ = std::fs::remove_dir_all(data);
     }
 }
