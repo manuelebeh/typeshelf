@@ -57,6 +57,8 @@ export const fr: Record<string, string> = {
   "{count} · catalog of {date}": "{count} · catalogue du {date}",
   "{n} family": "{n} famille",
   "{n} families": "{n} familles",
+  "{n} family selected": "{n} famille sélectionnée",
+  "{n} families selected": "{n} familles sélectionnées",
   "The catalog loads the first time you open the section.": "Le catalogue sera chargé à la première ouverture de la section.",
   "Downloading {name}…": "Téléchargement de {name}…",
   "{name}: {n} style installed and active": "{name} : {n} style installé et actif",
