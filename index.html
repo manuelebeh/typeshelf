@@ -28,8 +28,8 @@
         <header class="toolbar" data-tauri-drag-region>
           <div class="size-control" title="Preview size" data-i18n-attr="title">
             <span class="aa">Aa</span>
-            <input id="preview-size" type="range" min="12" max="96" value="28" aria-label="Preview size" data-i18n-attr="aria-label" />
-            <span id="preview-size-label" class="mono">28</span>
+            <input id="preview-size" type="range" min="8" max="200" value="28" aria-label="Preview size" data-i18n-attr="aria-label" />
+            <input id="preview-size-value" class="mono" type="number" min="8" max="200" step="1" value="28" aria-label="Preview size" data-i18n-attr="aria-label" />
           </div>
           <input
             id="preview-text"
@@ -39,6 +39,8 @@
             spellcheck="false"
             autocomplete="off"
           />
+          <button id="preview-texts-button" class="tool" type="button" data-icon="text" title="Ready-made texts" aria-label="Ready-made texts" data-i18n-attr="title,aria-label"></button>
+          <button id="wrap-button" class="tool" type="button" data-icon="wrap" title="Wrap the preview text" aria-label="Wrap the preview text" data-i18n-attr="title,aria-label"></button>
           <button id="design-button" class="tool design-button" type="button" data-icon="design" title="Preview in your design" aria-label="Preview in your design">
             <span class="design-badges" hidden></span>
             <span class="design-label"></span>

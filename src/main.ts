@@ -44,7 +44,7 @@ import { isDeclared, loadWaiting, previewFamily } from "./previewfonts";
 import { VirtualList } from "./virtual";
 import { fileName, selectByRule, selectionImpact, versionNumber, type SelectRule } from "./insights";
 import { matchesRule, parseRule, type Rule } from "./rules";
-import { GLYPH_GROUPS, LANGUAGES, specimen } from "./samples";
+import { GLYPH_GROUPS, LANGUAGES, previewTexts, specimen } from "./samples";
 import { editTag, TAG_COLORS, tagColor } from "./tags";
 
 // ------------------------------------------------------------------ types & state
@@ -209,6 +209,10 @@ function store(key: string, value: string) {
   }
 }
 
+/** The sizes of the preview, in points. */
+const PREVIEW_MIN = 8;
+const PREVIEW_MAX = 200;
+
 const settings = {
   get copyOnImport() {
     return stored("copyOnImport", "true") !== "false";
@@ -259,6 +263,25 @@ const settings = {
   },
   set pluginsGoogle(v: boolean) {
     store("pluginsGoogle", String(v));
+  },
+  get previewText() {
+    return stored("previewText", "");
+  },
+  set previewText(v: string) {
+    store("previewText", v);
+  },
+  get previewSize(): number {
+    const size = Math.round(Number(stored("previewSize", "28")));
+    return size >= PREVIEW_MIN && size <= PREVIEW_MAX ? size : 28;
+  },
+  set previewSize(v: number) {
+    store("previewSize", String(v));
+  },
+  get previewWrap() {
+    return stored("previewWrap", "false") === "true";
+  },
+  set previewWrap(v: boolean) {
+    store("previewWrap", String(v));
   },
   get googleCjk() {
     return stored("googleCjk", "false") === "true";
@@ -1948,6 +1971,29 @@ function chips(fam: Family): string {
   return shown + (tags.length > 2 ? `<span class="muted small">+${tags.length - 2}</span>` : "");
 }
 
+/** The wrap button: the list keeps one line per card in the table and in "Preview in your design". */
+function applyWrap() {
+  const blocked = designActive() || settings.view === "rows";
+  $("#family-list").classList.toggle("wrap", settings.previewWrap && !blocked);
+  const button = $<HTMLButtonElement>("#wrap-button");
+  button.disabled = blocked;
+  button.classList.toggle("on", settings.previewWrap);
+  button.setAttribute("aria-pressed", String(settings.previewWrap));
+}
+
+function setPreviewText(text: string) {
+  state.previewText = text;
+  settings.previewText = text;
+  $<HTMLInputElement>("#preview-text").value = text;
+  refreshPreviews();
+}
+
+function setPreviewSize(size: number) {
+  state.previewSize = Math.min(PREVIEW_MAX, Math.max(PREVIEW_MIN, Math.round(size)));
+  settings.previewSize = state.previewSize;
+  refreshPreviews();
+}
+
 /** Cheap update used while typing in the preview field or moving the slider. */
 function refreshPreviews() {
   const list = $("#family-list");
@@ -1957,7 +2003,10 @@ function refreshPreviews() {
     list.querySelectorAll<HTMLElement>("[data-gfamily] .preview, [data-gfamily] .t-preview").forEach((el) => {
       el.textContent = state.previewText || el.closest<HTMLElement>("[data-gfamily]")!.dataset.gfamily!;
     });
-  $("#preview-size-label").textContent = String(state.previewSize);
+  $<HTMLInputElement>("#preview-size").value = String(state.previewSize);
+  const field = $<HTMLInputElement>("#preview-size-value");
+  // Not while someone types in it: "1" on the way to "120" must not become 8.
+  if (document.activeElement !== field) field.value = String(state.previewSize);
   if (state.selected?.startsWith("g:") || state.tab === "styles" || state.tab === "features" || state.tab === "axes") renderDetail();
 }
 
@@ -2049,6 +2098,8 @@ function renderDesignBar() {
   const active = designActive();
   bar.hidden = !active;
   $<HTMLInputElement>("#preview-text").disabled = active;
+  $<HTMLButtonElement>("#preview-texts-button").disabled = active;
+  applyWrap();
   if (!active) {
     designSheet.textContent = "";
     return;
@@ -3229,11 +3280,31 @@ function wire() {
   });
   $<HTMLInputElement>("#preview-text").addEventListener("input", (e) => {
     state.previewText = (e.target as HTMLInputElement).value;
+    settings.previewText = state.previewText;
     refreshPreviews();
   });
-  $<HTMLInputElement>("#preview-size").addEventListener("input", (e) => {
-    state.previewSize = +(e.target as HTMLInputElement).value;
-    refreshPreviews();
+  $<HTMLInputElement>("#preview-size").addEventListener("input", (e) => setPreviewSize(+(e.target as HTMLInputElement).value));
+  const sizeField = $<HTMLInputElement>("#preview-size-value");
+  sizeField.addEventListener("input", () => {
+    const size = sizeField.valueAsNumber;
+    if (size >= PREVIEW_MIN && size <= PREVIEW_MAX) setPreviewSize(size);
+  });
+  sizeField.addEventListener("change", () => {
+    setPreviewSize(sizeField.valueAsNumber || state.previewSize);
+    sizeField.value = String(state.previewSize);
+  });
+  $("#preview-texts-button").addEventListener("click", (e) =>
+    menuBelow(
+      e.currentTarget as HTMLElement,
+      previewTexts().map(({ label, text }) => ({
+        label: `${state.previewText === text ? "✓" : "  "} ${label}`,
+        action: () => setPreviewText(text),
+      })),
+    ),
+  );
+  $("#wrap-button").addEventListener("click", () => {
+    settings.previewWrap = !settings.previewWrap;
+    renderList();
   });
 
   $("#design-button").addEventListener("click", (e) => onDesignButton(e.currentTarget as HTMLElement));
@@ -3420,7 +3491,7 @@ function wire() {
   document.addEventListener("click", (e) => {
     const target = e.target as HTMLElement;
     target.closest("[data-close]")?.closest("dialog")?.close("cancel");
-    if (!target.closest("#menu, #library-button, #import-button, #sort-button, #design-button, #new-tag, [data-action='more'], [data-action='tags'], [data-insights='select']")) hideMenu();
+    if (!target.closest("#menu, #library-button, #import-button, #sort-button, #preview-texts-button, #design-button, #new-tag, [data-action='more'], [data-action='tags'], [data-insights='select']")) hideMenu();
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
@@ -3478,6 +3549,11 @@ async function start() {
   if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) await import("./dev/mock");
   applyTheme();
   applyLanguage();
+  state.previewText = settings.previewText;
+  state.previewSize = settings.previewSize;
+  $<HTMLInputElement>("#preview-text").value = state.previewText;
+  $<HTMLInputElement>("#preview-size").value = String(state.previewSize);
+  $<HTMLInputElement>("#preview-size-value").value = String(state.previewSize);
   // Room for the macOS window buttons drawn over the sidebar (overlay title bar).
   if (/Mac/.test(navigator.userAgent)) document.documentElement.classList.add("mac");
   hydrateIcons();

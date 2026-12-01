@@ -1,4 +1,4 @@
-import { N_, t } from "./i18n";
+import { locale, N_, t } from "./i18n";
 
 /** Sample texts used by the specimen and language views. */
 
@@ -37,6 +37,20 @@ export const LANGUAGES: Language[] = [
   { name: N_("Korean"), sample: "키스의 고유조건은 입술끼리 만나야 하고" },
   { name: N_("Chinese"), sample: "天地玄黄，宇宙洪荒。日月盈昃，辰宿列张。" },
 ];
+
+/** Texts the preview field can be filled with. The first one empties it: each font then shows its own name. */
+export const previewTexts = (): { label: string; text: string }[] => {
+  const language = LANGUAGES.find((l) => l.name === (locale() === "fr" ? "French" : "English"))!;
+  return [
+    { label: t("Font name"), text: "" },
+    { label: t("Pangram"), text: language.sample },
+    { label: t("Uppercase"), text: "ABCDEFGHIJKLMNOPQRSTUVWXYZ" },
+    { label: t("Lowercase"), text: "abcdefghijklmnopqrstuvwxyz" },
+    { label: t("Figures and punctuation"), text: "0123456789 & @ # % ? ! . , ; : ( ) « »" },
+    { label: t("Spacing test"), text: "Hamburgefonstiv" },
+    { label: t("Paragraph"), text: specimen().paragraphs[0] },
+  ];
+};
 
 /** Original text for the specimen tab. */
 export const specimen = () => ({
