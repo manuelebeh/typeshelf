@@ -190,16 +190,19 @@ browser only sends after a CORS preflight that Typeshelf always refuses.
 
 ## Known limits
 
-- Design preview: the reading of the text, its place and the picture were tried by script in
-  Photoshop 2026, Illustrator 2026 and Sketch 2026.1. **Not tried**: After Effects, the installed
-  panels from end to end (including how a panel reads the exported picture), and Windows. Only the
-  first selected text is placed and styled. The web view does not set text exactly as the application
-  does: lines are centred on the box of the original, and a wider font runs past it.
+- Design preview: tried in Photoshop 2026 and Sketch 2026.1 by script, and from the installed
+  panel to the cards in Illustrator 2026, After Effects 2026 and Sketch. **Not tried**: the
+  installed Photoshop panel, and Windows. Only the first selected text is placed and styled. The
+  web view does not set text exactly as the application does: lines are centred on the box of the
+  original, and a wider font runs past it.
   - Photoshop hides the text in a history state it then discards. No picture while Photoshop is busy
     (typing in a text layer, a dialog open).
-  - Illustrator makes the text transparent for the time of the export, which may add undo steps.
-  - After Effects hides the layers until the frame is written (`saveFrameToPng`), which needs
-    *Allow Scripts to Write Files and Access Network*. Parented and 3D layers are not framed.
+  - Illustrator makes the text transparent for the time of the export, then undoes that step: an
+    Undo entry that changes nothing remains.
+  - After Effects hides the layers for the time of the `saveFrameToPng` call, in one undo step that
+    changes nothing. After Effects 2026 writes the picture even with *Allow Scripts to Write Files
+    and Access Network* off; a version that refuses sends the text without a picture. Parented and
+    3D layers are not framed.
   - Sketch hides the layers while exporting, which marks the document as edited. Rotations of the
     groups holding the text are ignored. A text lying directly on the page is not framed.
 - Illustrator (tried in Illustrator 2026): its scripting API throws an error (`GFKU`) when reading
