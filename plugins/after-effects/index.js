@@ -18,22 +18,7 @@
       return cep.evalScript("typeshelfSelection()").then(function (result) {
         var v = cep.parsePairs(result);
         if (v.error) return { error: v.error };
-        // The layers stay hidden while After Effects writes the picture: put them back after.
-        function restore() {
-          return cep.evalScript("typeshelfRestore()");
-        }
-        return cep.withBackdrop(cep.parseSelection(v), v.backdrop).then(
-          function (selection) {
-            return restore().then(function () {
-              return selection;
-            });
-          },
-          function (error) {
-            return restore().then(function () {
-              throw error;
-            });
-          },
-        );
+        return cep.withBackdrop(cep.parseSelection(v), v.backdrop);
       });
     },
     applyFont: function (name) {

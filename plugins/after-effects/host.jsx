@@ -131,27 +131,15 @@ function typeshelfPlace(comp, layer, doc, lines) {
   return true;
 }
 
-/* The layers hidden for the picture of the composition, until typeshelfRestore(). */
-var typeshelfHidden = [];
-
-function typeshelfRestore() {
-  for (var i = 0; i < typeshelfHidden.length; i++) {
-    try {
-      typeshelfHidden[i].enabled = true;
-    } catch (e) {
-      /* removed meanwhile */
-    }
-  }
-  typeshelfHidden = [];
-}
-
 /*
- * Starts writing the current frame without the selected texts. After Effects writes it after
- * the script returns, so the layers stay hidden: the panel calls typeshelfRestore() once the
- * file is there. Returns its path, or null (scripts may not be allowed to write files).
+ * Starts writing the current frame without the selected texts, and returns the path of the
+ * picture, or null. After Effects writes the file after the script returns, but takes the
+ * frame as it is at the call: the layers are put back at once, in the same undo step. Doing
+ * it later would add a step, and the user's next Undo would hide the texts again.
  */
 function typeshelfExport(comp, layers) {
   var file = new File(Folder.temp.fsName + "/typeshelf-backdrop.png");
+  var hidden = [];
   var path = null;
   app.beginUndoGroup("Typeshelf");
   try {
@@ -159,21 +147,20 @@ function typeshelfExport(comp, layers) {
     for (var i = 0; i < layers.length; i++) {
       if (!layers[i].enabled) continue;
       layers[i].enabled = false;
-      typeshelfHidden.push(layers[i]);
+      hidden.push(layers[i]);
     }
     comp.saveFrameToPng(comp.time, file);
     path = file.fsName;
   } catch (e) {
-    typeshelfRestore();
+    /* no picture */
   }
+  for (var k = 0; k < hidden.length; k++) hidden[k].enabled = true;
   app.endUndoGroup();
   return path;
 }
 
 /* "key<TAB>value" lines, values percent-encoded: the text may hold tabs and line breaks. */
 function typeshelfSelection() {
-  // A panel closed in the middle of the last one would have left layers hidden.
-  typeshelfRestore();
   var found = typeshelfSelectedText();
   if (found.error) return "error\t" + found.error;
   var layer = found.layers[0];
