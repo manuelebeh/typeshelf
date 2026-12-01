@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type FaceDetails, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type DocumentReport, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
+import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type FaceDetails, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Collection, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type DocumentReport, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
 import {
   categoryLabel,
   classOf,
@@ -297,13 +297,50 @@ const tagMembers = new Map<string, Set<string>>();
 /** Sidebar key → number of families, counted when first shown. */
 const counts = new Map<string, number>();
 
+/** The collections directly inside `parent` (null: at the top, where a collection whose parent is gone also lands). */
+function childrenOf(parent: string | null): Collection[] {
+  const all = state.lib?.collections ?? [];
+  const known = new Set(all.map((c) => c.id));
+  return all.filter((c) => (parent === null ? !c.parent || !known.has(c.parent) : c.parent === parent));
+}
+
+/** The collection and everything inside it. */
+function withinCollection(id: string): Set<string> {
+  const found = new Set<string>();
+  const walk = (at: string) => {
+    if (found.has(at)) return;
+    found.add(at);
+    childrenOf(at).forEach((c) => walk(c.id));
+  };
+  walk(id);
+  return found;
+}
+
+/** The ancestors of a collection, nearest first. */
+function ancestorsOf(id: string): string[] {
+  const out: string[] = [];
+  for (let at = state.lib?.collections.find((c) => c.id === id)?.parent; at && !out.includes(at); at = state.lib?.collections.find((c) => c.id === at)?.parent) out.push(at);
+  return out;
+}
+
+/** The collections opened in the sidebar. */
+const openCollections = new Set<string>(JSON.parse(stored("openCollections", "[]")) as string[]);
+const saveOpenCollections = () => store("openCollections", JSON.stringify([...openCollections]));
+
 function indexLookups() {
   familiesByKey.clear();
   for (const fam of state.families) familiesByKey.set(fam.key, fam);
   activations.clear();
   counts.clear();
   collectionMembers.clear();
-  for (const [id, faces] of Object.entries(state.lib?.membership ?? {})) collectionMembers.set(id, new Set(faces));
+  // A collection holds its own fonts and those of the collections inside it.
+  const membership = state.lib?.membership ?? {};
+  const members = (id: string, seen: Set<string>): string[] => {
+    if (seen.has(id)) return [];
+    seen.add(id);
+    return [...(membership[id] ?? []), ...childrenOf(id).flatMap((c) => members(c.id, seen))];
+  };
+  for (const c of state.lib?.collections ?? []) collectionMembers.set(c.id, new Set(members(c.id, new Set())));
   tagMembers.clear();
   for (const [id, faces] of Object.entries(state.lib?.tagMembership ?? {})) tagMembers.set(id, new Set(faces));
 }
@@ -1002,11 +1039,16 @@ async function promptText(title: string, value = ""): Promise<string | null> {
   });
 }
 
-async function newCollection(families: Family[] = []) {
+async function newCollection(families: Family[] = [], parent: string | null = null) {
   if (!canEdit()) return;
-  const name = await promptText(t("New collection"));
+  const name = await promptText(parent ? t("New subcollection") : t("New collection"));
   if (!name) return;
   const id = await run(api.createCollection(name));
+  if (id && parent) {
+    await run(api.moveCollection(id, parent));
+    openCollections.add(parent);
+    saveOpenCollections();
+  }
   if (id && families.length) await libraryAction(families, () => api.addToCollection(id, families.map((f) => f.name)));
   if (id) {
     state.sidebar = `col:${id}`;
@@ -1268,16 +1310,31 @@ function renderSidebar() {
        ${glyph}<span class="nav-label">${esc(label)}</span>
        <span class="badge">${count(key)}</span>
      </button>`;
-  const section = (label: string, action = "") => `<div class="nav-section"><span>${esc(label)}</span>${action}</div>`;
+  const section = (label: string, action = "", attrs = "") => `<div class="nav-section" ${attrs}><span>${esc(label)}</span>${action}</div>`;
 
   const classes = Object.entries(classLabels())
     .filter(([k]) => countOf(`class:${k}`))
     .map(([k, label]) => item(`class:${k}`, label, icon("shapes")))
     .join("");
 
-  const collections = (state.lib?.collections ?? [])
-    .map((c) => item(`col:${c.id}`, c.name, icon("folder"), `data-collection="${esc(c.id)}"`))
-    .join("");
+  // The collection being shown is never hidden inside a closed one.
+  if (state.sidebar.startsWith("col:")) ancestorsOf(state.sidebar.slice(4)).forEach((id) => openCollections.add(id));
+  const nested = (state.lib?.collections ?? []).some((c) => c.parent);
+  const collectionRows = (parent: string | null, depth: number): string =>
+    childrenOf(parent)
+      .map((c) => {
+        const inside = childrenOf(c.id).length;
+        const open = inside > 0 && openCollections.has(c.id);
+        const fold = nested
+          ? `<span class="fold${open ? " open" : ""}${inside ? "" : " none"}" data-fold="${esc(c.id)}" role="button" aria-expanded="${open}" aria-label="${esc(open ? t("Collapse") : t("Expand"))}">${inside ? icon("chevron", 12) : ""}</span>`
+          : "";
+        return (
+          item(`col:${c.id}`, c.name, fold + icon("folder"), `data-collection="${esc(c.id)}" draggable="true" style="--depth:${depth}"`) +
+          (open ? collectionRows(c.id, depth + 1) : "")
+        );
+      })
+      .join("");
+  const collections = collectionRows(null, 0);
 
   const tags = (state.lib?.tags ?? [])
     .map((tg) =>
@@ -1308,7 +1365,7 @@ function renderSidebar() {
     ${settings.google ? section(t("Online")) + item("google", "Google Fonts", icon("globe")) : ""}
     ${classes ? section(t("Classification")) + classes : ""}
     ${smartSets ? section(t("Smart sets")) + smartSets : ""}
-    ${section(t("Collections"), `<button id="new-collection" title="${esc(t("New collection"))}" aria-label="${esc(t("New collection"))}">${icon("plus", 14)}</button>`)}
+    ${section(t("Collections"), `<button id="new-collection" title="${esc(t("New collection"))}" aria-label="${esc(t("New collection"))}">${icon("plus", 14)}</button>`, "data-collections-top")}
     ${collections || `<p class="muted small nav-empty">${t("Create a collection, then drag cards into it.")}</p>`}
     ${section(t("Tags"), `<button id="new-tag" title="${esc(t("New tag"))}" aria-label="${esc(t("New tag"))}">${icon("plus", 14)}</button>`)}
     ${tags || `<p class="muted small nav-empty">${t("Smart tags fill themselves according to your rules.")}</p>`}
@@ -2794,6 +2851,21 @@ function tagMenu(id: string): (MenuItem | "-")[] {
 function collectionMenu(id: string): (MenuItem | "-")[] {
   const collection = state.lib?.collections.find((c) => c.id === id);
   if (!collection) return [];
+  const within = withinCollection(id);
+  // Everywhere but inside itself, indented like the sidebar.
+  const places: MenuItem[] = [];
+  const list = (parent: string | null, depth: number) => {
+    for (const c of childrenOf(parent)) {
+      if (within.has(c.id)) continue;
+      places.push({
+        label: `${collection.parent === c.id ? "✓" : "  "} ${"    ".repeat(depth)}${c.name}`,
+        edit: true,
+        action: () => run(api.moveCollection(id, c.id)),
+      });
+      list(c.id, depth + 1);
+    }
+  };
+  list(null, 0);
   return [
     { label: t("Activate the collection"), action: () => setScope(familiesInCollection(id), "persistent") },
     { label: t("Activate temporarily"), action: () => setScope(familiesInCollection(id), "temporary") },
@@ -2807,6 +2879,12 @@ function collectionMenu(id: string): (MenuItem | "-")[] {
         if (name) run(api.renameCollection(id, name));
       },
     },
+    { label: t("New subcollection…"), edit: true, action: () => newCollection([], id) },
+    "-",
+    { label: t("Move to"), header: true, edit: true },
+    { label: `${collection.parent ? "  " : "✓"} ${t("Top level")}`, edit: true, action: () => run(api.moveCollection(id, null)) },
+    ...places,
+    "-",
     { label: t("Delete the collection"), danger: true, action: () => run(api.deleteCollection(id)), edit: true },
   ];
 }
@@ -2878,6 +2956,13 @@ function wire() {
   sidebar.addEventListener("click", (e) => {
     const target = e.target as HTMLElement;
     if (target.closest("#new-collection")) return void newCollection();
+    const fold = target.closest<HTMLElement>("[data-fold]");
+    if (fold) {
+      const id = fold.dataset.fold!;
+      openCollections.has(id) ? openCollections.delete(id) : openCollections.add(id);
+      saveOpenCollections();
+      return renderSidebar();
+    }
     const addTag = target.closest<HTMLElement>("#new-tag");
     if (addTag)
       return menuBelow(addTag, [
@@ -2903,6 +2988,43 @@ function wire() {
     e.preventDefault();
     const { collection, tag, set } = el.dataset;
     showMenu(e.clientX, e.clientY, collection ? collectionMenu(collection) : tag ? tagMenu(tag) : smartSetMenu(set!));
+  });
+  // Drag a collection onto another to put it inside, or onto the "Collections" heading for the top.
+  const COLLECTION_TYPE = "application/x-typeshelf-collection";
+  const collectionDrop = (e: DragEvent) => {
+    if (!e.dataTransfer?.types.includes(COLLECTION_TYPE)) return null;
+    const el = (e.target as HTMLElement).closest<HTMLElement>("[data-collection], [data-collections-top]");
+    return el ?? null;
+  };
+  sidebar.addEventListener("dragstart", (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>("[data-collection]");
+    if (!el || !e.dataTransfer) return;
+    e.dataTransfer.setData(COLLECTION_TYPE, el.dataset.collection!);
+    e.dataTransfer.effectAllowed = "move";
+  });
+  sidebar.addEventListener("dragover", (e) => {
+    const el = collectionDrop(e);
+    if (!el || !canEdit()) return;
+    // The dragged id is only readable on drop: the target shows itself, the drop refuses a loop.
+    e.preventDefault();
+    el.classList.add("drop-target");
+  });
+  sidebar.addEventListener("dragleave", (e) => (e.target as HTMLElement).closest("[data-collection], [data-collections-top]")?.classList.remove("drop-target"));
+  sidebar.addEventListener("drop", (e) => {
+    const el = collectionDrop(e);
+    if (!el) return;
+    e.preventDefault();
+    el.classList.remove("drop-target");
+    const id = e.dataTransfer!.getData(COLLECTION_TYPE);
+    const parent = el.dataset.collection ?? null;
+    if (parent === id || (parent && withinCollection(id).has(parent))) return toast(t("A collection cannot go inside itself"), true);
+    if (state.lib?.collections.find((c) => c.id === id)?.parent !== parent) {
+      if (parent) {
+        openCollections.add(parent);
+        saveOpenCollections();
+      }
+      void run(api.moveCollection(id, parent));
+    }
   });
   // Drag a family from the list onto a collection or a manual tag.
   const dropTarget = (e: Event) => {

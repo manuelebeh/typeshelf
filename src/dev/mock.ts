@@ -63,6 +63,7 @@ const collections: Collection[] = ["Projects", "Brand identity", "Web & screens"
   id: `default-col-${i}`,
   name,
   createdAt: i,
+  parent: null,
 }));
 const membership: Record<string, string[]> = { "default-col-0": [faces[0].id, faces[1].id, faces[2].id] };
 const rule = (field: string, op: string, value = "") => JSON.stringify({ match: "all", conditions: [{ field, op, value }] });
@@ -378,12 +379,22 @@ const commands: Record<string, (a: any) => unknown> = {
   },
   create_collection: ({ name }: { name: string }) => {
     const id = `c${collections.length + 1}`;
-    collections.push({ id, name, createdAt: 0 });
+    collections.push({ id, name, createdAt: 0, parent: null });
     return id;
   },
   rename_collection: ({ id, name }: { id: string; name: string }) =>
     collections.filter((c) => c.id === id).forEach((c) => (c.name = name)),
-  delete_collection: ({ id }: { id: string }) => collections.splice(collections.findIndex((c) => c.id === id), 1),
+  move_collection: ({ id, parent }: { id: string; parent: string | null }) => {
+    for (let at = parent; at; at = collections.find((c) => c.id === at)?.parent ?? null) {
+      if (at === id) throw "A collection cannot go inside itself";
+    }
+    collections.filter((c) => c.id === id).forEach((c) => (c.parent = parent));
+  },
+  delete_collection: ({ id }: { id: string }) => {
+    const gone = collections.find((c) => c.id === id);
+    collections.filter((c) => c.parent === id).forEach((c) => (c.parent = gone?.parent ?? null));
+    collections.splice(collections.findIndex((c) => c.id === id), 1);
+  },
   add_to_collection: ({ id, families }: { id: string; families: string[] }) => {
     membership[id] = [...new Set([...(membership[id] ?? []), ...familyFaces(families).map((f) => f.id)])];
   },
