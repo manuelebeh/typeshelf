@@ -163,7 +163,14 @@ function typeshelfExport(comp, layers) {
 function typeshelfSelection() {
   var found = typeshelfSelectedText();
   if (found.error) return "error\t" + found.error;
+  // The preview is of a text one sees: of a hidden one only when all are.
   var layer = found.layers[0];
+  for (var s = 0; s < found.layers.length; s++) {
+    if (found.layers[s].enabled) {
+      layer = found.layers[s];
+      break;
+    }
+  }
   var doc = typeshelfSourceText(layer).value;
   var lines = ["text\t" + encodeURIComponent(doc.text), "count\t" + found.layers.length];
   function add(key, read) {

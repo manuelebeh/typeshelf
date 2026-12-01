@@ -233,6 +233,14 @@ function selectedText() {
   return layers.length ? { document: document, layers: layers } : { error: "no_selection" };
 }
 
+/** Neither the layer nor a group around it is hidden. */
+function isShown(layer) {
+  for (var item = layer; item && item.type !== "Page"; item = item.parent) {
+    if (item.hidden) return false;
+  }
+  return true;
+}
+
 /** "#rrggbb" from Sketch's "#rrggbbaa". */
 function hex(color) {
   return color ? String(color).slice(0, 7) : null;
@@ -325,7 +333,8 @@ function pictureWithout(artboard, layers) {
 function readSelection() {
   var found = selectedText();
   if (found.error) return { ok: false, error: found.error };
-  var layer = found.layers[0];
+  // The preview is of a text one sees: of a hidden one only when all are.
+  var layer = found.layers.filter(isShown)[0] || found.layers[0];
   var style = layer.style;
   var attributed = layer.sketchObject.attributedStringValue();
   var run = MOPointer.alloc().init();

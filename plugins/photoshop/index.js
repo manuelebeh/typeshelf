@@ -88,6 +88,12 @@ function selectedText() {
   return layers.length ? { doc, layers } : { error: "no_selection" };
 }
 
+/** Neither the layer nor a group around it is hidden. */
+function isShown(layer) {
+  for (let item = layer; item; item = item.parent) if (!item.visible) return false;
+  return true;
+}
+
 /** `#rrggbb`, or null for a colour Photoshop cannot express that way. */
 function hexColor(color) {
   try {
@@ -304,14 +310,16 @@ const host = {
   async selection() {
     const { error, doc, layers } = selectedText();
     if (error) return { error };
-    const item = layers[0].textItem;
+    // The preview is of a text one sees: of a hidden one only when all are.
+    const layer = layers.find(isShown) || layers[0];
+    const item = layer.textItem;
     const style = item.characterStyle;
     // A detail Photoshop does not give must not keep the text from being previewed.
-    const { placement, ...details } = await textDetails(doc, layers[0]).catch(() => ({}));
+    const { placement, ...details } = await textDetails(doc, layer).catch(() => ({}));
     const place = {};
     // Without its place or its picture, the text is still previewed.
     try {
-      const artboard = await artboardOf(doc, layers[0]);
+      const artboard = await artboardOf(doc, layer);
       place.frame = frameOf(placement, artboard, details.align);
       place.artboard = { width: artboard.right - artboard.left, height: artboard.bottom - artboard.top };
       place.backdrop = { image: await pictureWithout(doc, layers, artboard) };
