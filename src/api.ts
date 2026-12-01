@@ -58,6 +58,8 @@ export interface Tag {
   /** JSON rule for smart tags, null for manual tags. */
   rule: string | null;
   createdAt: number;
+  /** The tag this one sits in, null at the top. */
+  parent: string | null;
 }
 
 export interface SmartSet {
@@ -316,6 +318,7 @@ export const api = {
   createCollection: (name: string) => invoke<string>("create_collection", { name }),
   renameCollection: (id: string, name: string) => invoke<void>("rename_collection", { id, name }),
   moveCollection: (id: string, parent: string | null) => invoke<void>("move_collection", { id, parent }),
+  moveTag: (id: string, parent: string | null) => invoke<void>("move_tag", { id, parent }),
   deleteCollection: (id: string) => invoke<void>("delete_collection", { id }),
   addToCollection: (id: string, families: string[]) => invoke<void>("add_to_collection", { id, families }),
   removeFromCollection: (id: string, families: string[]) =>

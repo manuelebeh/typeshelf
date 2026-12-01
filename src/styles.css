@@ -233,7 +233,7 @@ body.resizing { cursor: col-resize; user-select: none; }
   text-align: left;
   color: var(--text);
 }
-.nav-item[data-collection] { padding-left: calc(10px + var(--depth, 0) * 14px); }
+.nav-item[data-collection], .nav-item[data-tag] { padding-left: calc(10px + var(--depth, 0) * 14px); }
 .fold { width: 12px; flex: none; display: grid; place-items: center; margin-right: -4px; color: var(--muted); border-radius: 4px; }
 .fold:hover { color: var(--text); background: var(--hover); }
 .fold .ico { transition: transform 0.15s; }
