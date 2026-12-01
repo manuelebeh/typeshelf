@@ -244,6 +244,8 @@ browser only sends after a CORS preflight that Typeshelf always refuses.
   updated plugin only takes over after a restart of Sketch. Applying changes the font run by run
   (`setFontPostscriptName:` would give every run the size of the first), after checking that the
   font has the letters of the text. Sketch records the undo step by itself.
+  Sketch rewrites the script before running it: `x[call()]` does not parse and `.id` becomes
+  `.var` (write `["id"]`). `node --check` sees neither; run the plugin in Sketch.
 - InDesign: written from the scripting reference and not tried in InDesign (it was not installed
   where the plugin was written). `Document.fonts` lists every font of the document with a
   `FontStatus` (installed, not available, substituted), which gives the missing ones directly. The panel

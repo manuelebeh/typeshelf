@@ -15,6 +15,9 @@
  * fetch(): requests go through NSURLSession, answered on the main queue, while a fiber keeps
  * the script alive.
  */
+// Sketch preprocesses this file before running it and rejects an index starting with a call,
+// as in `names[String(x)]`: keep such keys in a variable first. It also turns the property
+// `.id` into `.var`: write `["id"]`.
 var sketch = require("sketch");
 var Settings = require("sketch/settings");
 var UI = require("sketch/ui");
@@ -86,13 +89,15 @@ function documentFonts(document) {
     var length = Number(text.length());
     if (!length) {
       var ps = layer.sketchObject.fontPostscriptName();
-      if (ps) names[String(ps)] = true;
+      var key = ps && String(ps);
+      if (key) names[key] = true;
       return;
     }
     for (var i = 0; i < length; ) {
       var range = MOPointer.alloc().init();
       var font = text.attribute_atIndex_effectiveRange(NSFontAttributeName, i, range);
-      if (font) names[String(font.fontName())] = true;
+      var used = font && String(font.fontName());
+      if (used) names[used] = true;
       var r = range.value();
       i = Number(r.location) + Math.max(Number(r.length), 1);
     }
@@ -253,7 +258,8 @@ function fontFeatures(font) {
       features.push(String(tag) + (value !== null && Number(value) === 0 ? " 0" : ""));
       continue;
     }
-    var name = FEATURES[Number(setting.objectForKey("CTFeatureTypeIdentifier")) + ":" + Number(setting.objectForKey("CTFeatureSelectorIdentifier"))];
+    var pair = Number(setting.objectForKey("CTFeatureTypeIdentifier")) + ":" + Number(setting.objectForKey("CTFeatureSelectorIdentifier"));
+    var name = FEATURES[pair];
     if (name) features.push(name);
   }
   return features;
@@ -282,14 +288,14 @@ function layerStyle(style) {
 function artboardOf(layer) {
   var item = layer;
   while (item.parent && item.parent.type !== "Page") item = item.parent;
-  return item.id === layer.id ? null : item;
+  return item["id"] === layer["id"] ? null : item;
 }
 
 /** The box of the layer, from the top left of its artboard; rotations of its groups are ignored. */
 function frameOf(layer, artboard) {
   var x = layer.frame.x;
   var y = layer.frame.y;
-  for (var parent = layer.parent; parent.id !== artboard.id; parent = parent.parent) {
+  for (var parent = layer.parent; parent["id"] !== artboard["id"]; parent = parent.parent) {
     x += parent.frame.x;
     y += parent.frame.y;
   }
@@ -430,7 +436,7 @@ function run(command, retries, done) {
     }
     outcome = { ok: false, error: "font_unavailable" };
   }
-  outcome.id = command.id;
+  outcome["id"] = command["id"];
   outcome.kind = command.kind;
   try {
     request("POST", "/v1/bridge/result", outcome, function () {}, 3);
