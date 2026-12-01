@@ -29,8 +29,18 @@ export interface Face {
   available: boolean;
   /** The other computer that imported a file kept outside the library. */
   importedOn: string | null;
+  /** Other versions of this font the library keeps. The fields above are the default one. */
+  versions?: FaceVersion[];
   /** Interface only: the installed copy shown in place of a library file that is not here. */
   previewId?: string;
+}
+
+export interface FaceVersion {
+  path: string;
+  faceIndex: number;
+  version: string | null;
+  available: boolean;
+  importedOn: string | null;
 }
 
 export interface Collection {
@@ -99,6 +109,8 @@ export interface Library {
 
 export interface ImportSummary {
   imported: number;
+  /** Other versions of fonts already there. */
+  versions: number;
   skipped: number;
   failures: string[];
 }
@@ -132,6 +144,8 @@ export interface DuplicateCopy {
   active: boolean;
   scope: Scope;
   trashable: boolean;
+  /** A version the library keeps on purpose. */
+  kept: boolean;
   facesInFile: number;
   /** Every font of the file also exists in another file. */
   otherFacesRedundant: boolean;
@@ -308,6 +322,8 @@ export const api = {
   createSmartSet: (name: string, query: string) => invoke<string>("create_smart_set", { name, query }),
   updateSmartSet: (id: string, name: string, query: string) => invoke<void>("update_smart_set", { id, name, query }),
   deleteSmartSet: (id: string) => invoke<void>("delete_smart_set", { id }),
+  useVersion: (id: string, path: string, faceIndex: number) => invoke<string[]>("use_version", { id, path, faceIndex }),
+  removeVersion: (id: string, path: string, faceIndex: number) => invoke<string[]>("remove_version", { id, path, faceIndex }),
   faceDetails: (id: string) => invoke<FaceDetails>("face_details", { id }),
   googleCatalog: (refresh: boolean) => invoke<GoogleCatalog>("google_catalog", { refresh }),
   googleDownload: (family: string) =>

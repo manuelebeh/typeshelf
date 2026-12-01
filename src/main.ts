@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceDetails, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type DocumentReport, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
+import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type FaceDetails, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type DocumentReport, type PluginApiStatus, type PluginInstallState, type Scope, type SmartSet, type Tag } from "./api";
 import {
   categoryLabel,
   classOf,
@@ -380,11 +380,18 @@ function activationOf(family: Family): Activation {
   if (!family.paths.length) return "missing";
   const own = family.paths.filter((p) => !state.systemPaths.has(p));
   if (!own.length) return "system";
-  const scopes = own.map((p) => state.lib?.activation[p] ?? "none");
+  const scopes = own.map((p) => scopeOfFile(family, p));
   if (scopes.every((s) => s === "none")) return "inactive";
   if (scopes.every((s) => s === "temporary")) return "temporary";
   if (scopes.every((s) => s === "persistent")) return "persistent";
   return "mixed";
+}
+
+/** The scope of a family's file, or of the other version turned on in its place. */
+function scopeOfFile(family: Family, path: string): Scope {
+  const active = state.lib?.activation ?? {};
+  const versions = family.faces.filter((f) => f.path === path).flatMap((f) => f.versions ?? []);
+  return active[path] ?? versions.map((v) => active[v.path]).find(Boolean) ?? "none";
 }
 
 const activationLabels = (): Record<Activation, string> => ({
@@ -941,10 +948,12 @@ async function importPaths(paths: string[]) {
   toast(t("Importing…"), false, 60_000);
   const summary = await run(api.importPaths(paths, settings.copyOnImport));
   if (!summary) return;
-  const parts = [tn(summary.imported, "{n} style imported", "{n} styles imported")];
+  const parts: string[] = [];
+  if (summary.imported || !summary.versions) parts.push(tn(summary.imported, "{n} style imported", "{n} styles imported"));
+  if (summary.versions) parts.push(tn(summary.versions, "{n} new version kept", "{n} new versions kept"));
   if (summary.skipped) parts.push(t("{n} already present", { n: summary.skipped }));
   if (summary.failures.length) parts.push(t("{n} unreadable", { n: summary.failures.length }));
-  toast(parts.join(" · "), summary.imported === 0 && summary.failures.length > 0);
+  toast(parts.join(" · "), summary.imported + summary.versions === 0 && summary.failures.length > 0);
 }
 
 /** Copies installed font files into the library folder. */
@@ -1760,6 +1769,7 @@ function renderInsightsDetail(groups: DuplicateGroup[]): string {
       <span class="copy-file">
         <span class="copy-name">${esc(fileName(copy.path))}</span>
         <button class="link copy-folder" data-insights="reveal" data-file="${esc(copy.path)}" title="${esc(t("Show in the folder"))}">${esc(folder)}</button>
+        ${copy.kept ? `<span class="muted small">${t("Kept version")}</span>` : ""}
         ${copy.otherFacesRedundant ? "" : `<span class="copy-warning">${t("Also holds fonts found in no other file")}</span>`}
       </span>
       <span class="copy-meta mono">${copy.version ? `v${versionNumber(copy.version).toFixed(3)}` : "-"}</span>
@@ -2516,7 +2526,7 @@ function renderTab(fam: Family, face: Face): string {
           .join("")}
           <dt>${t("File")}</dt><dd><div class="file-row"><div>${esc(file)}<div class="muted small">${esc(folder)}</div></div>
             <button class="tool" data-action="reveal" data-path="${esc(face.path)}" title="${esc(t("Show in folder"))}">${icon("folder")}</button></div></dd>
-        </dl>`;
+        </dl>${renderVersions(face)}`;
     }
 
     case "features": {
@@ -2557,6 +2567,44 @@ function renderTab(fam: Family, face: Face): string {
         </div>`;
     }
   }
+}
+
+/** The versions of a font the library keeps, the default one first. */
+function renderVersions(face: Face): string {
+  if (!face.versions?.length) return "";
+  const row = (v: FaceVersion, isDefault: boolean) => {
+    const scope = state.lib?.activation[v.path] ?? "none";
+    const at = `data-path="${esc(v.path)}" data-index="${v.faceIndex}"`;
+    return `<li>
+      <div class="version-name">
+        ${scope === "none" ? "" : `<span class="dot ${scope}" title="${esc(activationLabels()[scope])}"></span>`}
+        <span>${esc(v.version ?? fileName(v.path))}</span>
+        ${isDefault ? `<span class="pill">${esc(t("Default"))}</span>` : ""}
+        <button class="tool" data-action="reveal" ${at} title="${esc(t("Show in folder"))}">${icon("folder")}</button>
+      </div>
+      <div class="muted small">${esc(fileName(v.path))}${v.available ? "" : ` · ${esc(t("Not available on this computer"))}`}</div>
+      ${
+        isDefault || state.lib?.readOnly
+          ? ""
+          : `<div class="version-actions">
+              <button data-action="use-version" ${at} ${v.available ? "" : "disabled"}>${t("Use this version")}</button>
+              <button data-action="remove-version" ${at}>${t("Remove this version")}</button>
+            </div>`
+      }
+    </li>`;
+  };
+  return `<h3>${t("Versions")}</h3>
+    <ul class="versions">${row(face, true)}${face.versions.map((v) => row(v, false)).join("")}</ul>`;
+}
+
+async function removeVersion(face: Face, path: string, faceIndex: number) {
+  const ok = await ask(t("Remove this version of {name}? Its file goes to the Trash if it is in the library and nothing else uses it.", { name: face.fullName }), {
+    title: t("Remove this version"),
+    kind: "warning",
+    okLabel: t("Remove"),
+    cancelLabel: t("Cancel"),
+  });
+  if (ok) await run(api.removeVersion(face.id, path, faceIndex));
 }
 
 // ------------------------------------------------------------------ context menu & toast
@@ -3059,6 +3107,14 @@ function wire() {
       case "reset-axes":
         state.axes.clear();
         return renderDetail();
+      case "use-version":
+      case "remove-version": {
+        const face = currentFace(fam);
+        const { path, index } = actionEl.dataset;
+        if (!canEdit()) return;
+        if (actionEl.dataset.action === "remove-version") return void removeVersion(face, path!, +index!);
+        return void run(api.useVersion(face.id, path!, +index!));
+      }
     }
   });
   detail.addEventListener("dblclick", (e) => {

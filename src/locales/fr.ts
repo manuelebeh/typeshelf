@@ -508,5 +508,13 @@ export const fr: Record<string, string> = {
   "replaces version {version}": "remplace la version {version}",
   "Show in library": "Voir dans la bibliothèque",
   "Fonts of the document": "Polices du document",
+  "{n} new version kept": "{n} nouvelle version gardée",
+  "{n} new versions kept": "{n} nouvelles versions gardées",
+  "Versions": "Versions",
+  "Default": "Par défaut",
+  "Use this version": "Utiliser cette version",
+  "Remove this version": "Retirer cette version",
+  "Remove this version of {name}? Its file goes to the Trash if it is in the library and nothing else uses it.": "Retirer cette version de {name} ? Son fichier va à la Corbeille s'il est dans la bibliothèque et que rien d'autre ne l'utilise.",
+  "Kept version": "Version gardée",
   "Documents": "Documents",
 };
