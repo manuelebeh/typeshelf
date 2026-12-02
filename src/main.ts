@@ -638,6 +638,12 @@ function missingLabel(fam: Family): string {
   return device ? `${activationLabels().missing} · ${t("Imported on {device}", { device })}` : activationLabels().missing;
 }
 
+/** A document turned one of its styles on by itself, and it is still on. */
+function isAutoActivated(family: Family): boolean {
+  const auto = new Set(state.lib?.autoActivated ?? []);
+  return auto.size > 0 && family.faces.some((f) => auto.has(f.path) || auto.has(`${f.path}#${f.faceIndex}`));
+}
+
 const isActive = (f: Family) => !["inactive", "missing"].includes(activation(f));
 
 function matches(family: Family, key: string): boolean {
@@ -652,6 +658,8 @@ function matches(family: Family, key: string): boolean {
       return isActive(family);
     case "temporary":
       return activation(family) === "temporary";
+    case "auto":
+      return isAutoActivated(family);
     case "inactive":
       return activation(family) === "inactive";
     case "starred":
@@ -1147,6 +1155,7 @@ function sidebarTitle(): string {
     library: t("Imported"),
     active: t("Active"),
     temporary: t("Temporarily active"),
+    auto: t("Auto-activated"),
     inactive: t("Inactive"),
     recent: t("Recently added"),
     google: "Google Fonts",
@@ -1724,6 +1733,7 @@ function renderSidebar() {
     ${section(t("Status"))}
     ${item("active", t("Active"), icon("active"))}
     ${item("temporary", t("Temporary"), icon("temporary"))}
+    ${item("auto", t("Auto-activated"), icon("auto"))}
     ${item("inactive", t("Inactive"), icon("inactive"))}
     ${settings.google ? section(t("Online")) + item("google", "Google Fonts", icon("globe")) : ""}
     ${classes ? section(t("Classification")) + classes : ""}

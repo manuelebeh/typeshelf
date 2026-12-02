@@ -49,6 +49,7 @@ impl MachineDb {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              CREATE TABLE IF NOT EXISTS activation (path TEXT PRIMARY KEY, scope TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS auto_activated (path TEXT PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS extracted (file TEXT PRIMARY KEY, path TEXT NOT NULL, face_index INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS library (
@@ -93,6 +94,7 @@ impl MachineDb {
 
     pub fn set_scope(&self, path: &str, scope: Scope) -> R<()> {
         if scope == Scope::None {
+            self.conn.execute("DELETE FROM auto_activated WHERE path = ?1", [path]).map_err(err)?;
             self.conn.execute("DELETE FROM activation WHERE path = ?1", [path])
         } else {
             self.conn.execute(
@@ -103,6 +105,22 @@ impl MachineDb {
         }
         .map(|_| ())
         .map_err(err)
+    }
+
+    // ---- Fonts a document turned on by itself ----
+
+    /// Remembers that a plugin turned `path` on when a document opened. Turning it off, by
+    /// anyone, forgets it.
+    pub fn mark_auto(&self, path: &str) -> R<()> {
+        self.conn.execute("INSERT OR IGNORE INTO auto_activated (path) VALUES (?1)", [path]).map(|_| ()).map_err(err)
+    }
+
+    /// The paths a plugin turned on by itself and that are still on.
+    pub fn auto_activated(&self) -> R<Vec<String>> {
+        let mut stmt =
+            self.conn.prepare("SELECT a.path FROM auto_activated a JOIN activation s ON s.path = a.path ORDER BY a.path").map_err(err)?;
+        let rows = stmt.query_map([], |r| r.get(0)).map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
     }
 
     // ---- Styles of collections activated on their own ----

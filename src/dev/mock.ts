@@ -396,6 +396,7 @@ const commands: Record<string, (a: any) => unknown> = {
       lastChange: shared ? { device: "Studio iMac", at: Date.now() / 1000 - 3600 } : null,
       ...content,
       activation,
+      autoActivated: [faces[4].path],
       fontsDir: `${current.path}/Fonts`,
     };
   },

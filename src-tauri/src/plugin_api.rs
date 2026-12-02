@@ -17,7 +17,7 @@ use crate::versions::{self, Fit};
 use crate::{activation, current, fonts, google, google_cache, import_blocking, machine, now, system_scan, AppState};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -423,7 +423,11 @@ pub fn route(state: &AppState, req: &Request) -> (u16, Value, Option<Event>) {
                 });
                 return (200, json!({ "results": [], "asked": true }), change.map(|c| Event::Document(Box::new(c))));
             }
+            let before = body.auto.then(|| machine(state).activation().unwrap_or_default());
             let (results, siblings) = activate_asked(state, &Activator::SYSTEM, &wanted, scope, google);
+            if let Some(before) = before {
+                note_auto(state, &before);
+            }
             let changed = siblings || results.iter().any(|r| r.status == "activated" || r.replaced.is_some());
             let fonts = results.iter().map(activation_report).collect();
             let change = documents(state).activated(&client, document_name(body.document).as_deref(), fonts, changed, now());
@@ -720,6 +724,16 @@ pub fn font_status(state: &AppState, wanted: &[Wanted]) -> Vec<FontStatus> {
             }
         })
         .collect()
+}
+
+/// Remembers the files that are on now and were not before: a document turned them on.
+fn note_auto(state: &AppState, before: &HashMap<String, Scope>) {
+    let machine = machine(state);
+    for path in machine.activation().unwrap_or_default().into_keys().filter(|p| !before.contains_key(p)) {
+        if let Err(e) = machine.mark_auto(&path) {
+            eprintln!("{e}");
+        }
+    }
 }
 
 pub(crate) fn activate_path(state: &AppState, system: &Activator, path: &str, scope: Scope) -> Result<(), String> {
@@ -1143,6 +1157,22 @@ mod tests {
         assert_eq!(route(&state, &Request { client: None, ..req("POST", "/v1/fonts/activate", body) }).0, 403);
         assert_eq!(route(&state, &req("POST", "/v1/fonts/activate", "{")).0, 400);
         assert_eq!(route(&state, &req("GET", "/nope", "")).0, 404);
+    }
+
+    #[test]
+    fn remembers_what_a_document_turned_on_by_itself() {
+        let state = temp_state();
+        let path = std::env::temp_dir().join(format!("typeshelf-auto-{}.ttf", uuid::Uuid::new_v4())).to_string_lossy().into_owned();
+        // Turned on by hand: not on the list. Turned on while a document opens: on it.
+        machine(&state).set_scope(&path, Scope::Persistent).unwrap();
+        note_auto(&state, &HashMap::from([(path.clone(), Scope::Persistent)]));
+        assert!(machine(&state).auto_activated().unwrap().is_empty());
+        note_auto(&state, &HashMap::new());
+        assert_eq!(machine(&state).auto_activated().unwrap(), vec![path.clone()]);
+        // Turned off: forgotten, even if it is turned on again by hand.
+        machine(&state).set_scope(&path, Scope::None).unwrap();
+        machine(&state).set_scope(&path, Scope::Temporary).unwrap();
+        assert!(machine(&state).auto_activated().unwrap().is_empty());
     }
 
     #[test]

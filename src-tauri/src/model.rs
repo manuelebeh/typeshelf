@@ -191,6 +191,8 @@ pub struct Library {
     pub notes: HashMap<String, String>,
     /// file path → activation scope (only active files are listed)
     pub activation: HashMap<String, Scope>,
+    /// the files (named like `activation` names them) a plugin turned on by itself
+    pub auto_activated: Vec<String>,
     pub fonts_dir: String,
 }
 
