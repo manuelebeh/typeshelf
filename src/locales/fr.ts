@@ -642,4 +642,5 @@ export const fr: Record<string, string> = {
   "{n} names copied": "{n} noms copiés",
   "Activating…": "Activation…",
   "Could not copy.": "Copie impossible.",
+  "Activate the whole family when a document asks for one style": "Activer toute la famille quand un document demande un seul style",
 };

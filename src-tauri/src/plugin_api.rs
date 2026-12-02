@@ -31,6 +31,8 @@ const MAX_FONTS: usize = 500;
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
 static ALLOW_GOOGLE: AtomicBool = AtomicBool::new(true);
+/// A document that asks for one style gets the whole family of it turned on.
+static ALLOW_FAMILY: AtomicBool = AtomicBool::new(false);
 static LISTENING: AtomicBool = AtomicBool::new(false);
 static START_ERROR: Mutex<Option<String>> = Mutex::new(None);
 /// Where `figma-token` lives (Typeshelf's data folder), set once at start.
@@ -59,9 +61,10 @@ pub fn status() -> ApiStatus {
     }
 }
 
-pub fn configure(enabled: bool, allow_google: bool) -> ApiStatus {
+pub fn configure(enabled: bool, allow_google: bool, allow_family: bool) -> ApiStatus {
     ENABLED.store(enabled, Ordering::Relaxed);
     ALLOW_GOOGLE.store(allow_google, Ordering::Relaxed);
+    ALLOW_FAMILY.store(allow_family, Ordering::Relaxed);
     status()
 }
 
@@ -403,8 +406,8 @@ pub fn route(state: &AppState, req: &Request) -> (u16, Value, Option<Event>) {
             let scope = if body.scope.as_deref() == Some("persistent") { Scope::Persistent } else { Scope::Temporary };
             let google = body.google && ALLOW_GOOGLE.load(Ordering::Relaxed);
             let wanted: Vec<Wanted> = body.fonts.into_iter().map(Wanted::from).collect();
-            let results = activate_fonts(state, &wanted, scope, google);
-            let changed = results.iter().any(|r| r.status == "activated" || r.replaced.is_some());
+            let (results, siblings) = activate_asked(state, &Activator::SYSTEM, &wanted, scope, google);
+            let changed = siblings || results.iter().any(|r| r.status == "activated" || r.replaced.is_some());
             let fonts = results.iter().map(activation_report).collect();
             let change = documents(state).activated(&client, document_name(body.document).as_deref(), fonts, changed, now());
             (200, json!({ "results": results }), Some(Event::Document(Box::new(change))))
@@ -471,8 +474,8 @@ pub fn activate_for_document(
     if wanted.is_empty() {
         return Err("No font to activate".into());
     }
-    let results = activate_with(state, activator, &wanted, Scope::Temporary, google && ALLOW_GOOGLE.load(Ordering::Relaxed));
-    let changed = results.iter().any(|r| r.status == "activated" || r.replaced.is_some());
+    let (results, siblings) = activate_asked(state, activator, &wanted, Scope::Temporary, google && ALLOW_GOOGLE.load(Ordering::Relaxed));
+    let changed = siblings || results.iter().any(|r| r.status == "activated" || r.replaced.is_some());
     let fonts = results.iter().map(activation_report).collect();
     Ok(documents(state).activated(client, document, fonts, changed, now()))
 }
@@ -787,6 +790,43 @@ fn turn_off_others(
 /// downloaded from Google Fonts when the family is in the catalogue.
 pub fn activate_fonts(state: &AppState, fonts: &[Wanted], scope: Scope, google: bool) -> Vec<FontResult> {
     activate_with(state, &Activator::SYSTEM, fonts, scope, google)
+}
+
+/// Adds, for each font found in a library, the other styles of its family.
+fn with_family(state: &AppState, fonts: &[Wanted]) -> Vec<Wanted> {
+    let library = library_faces(state);
+    let mut out = fonts.to_vec();
+    for font in fonts {
+        let Some(family) = library.iter().find(|f| f.ps_name.eq_ignore_ascii_case(font.name.trim())).map(|f| f.family.to_lowercase())
+        else {
+            continue;
+        };
+        for face in library.iter().filter(|f| f.family.to_lowercase() == family) {
+            if !out.iter().any(|w| w.name.trim().eq_ignore_ascii_case(&face.ps_name)) {
+                out.push(Wanted::named(&face.ps_name));
+            }
+        }
+    }
+    out
+}
+
+/// Like `activate_with`, but each font found in a library brings the other styles of its family.
+/// Only the fonts asked for are answered; the flag tells that a sibling was turned on.
+fn activate_family(state: &AppState, activator: &Activator, fonts: &[Wanted], scope: Scope, google: bool) -> (Vec<FontResult>, bool) {
+    let asked: HashSet<String> = fonts.iter().map(|f| f.name.trim().to_lowercase()).collect();
+    let mut results = activate_with(state, activator, &with_family(state, fonts), scope, google);
+    let siblings = results.iter().any(|r| !asked.contains(&r.name.to_lowercase()) && (r.status == "activated" || r.replaced.is_some()));
+    results.retain(|r| asked.contains(&r.name.to_lowercase()));
+    (results, siblings)
+}
+
+/// What a request of a plugin or of a card does: the family comes along when the setting says so.
+fn activate_asked(state: &AppState, activator: &Activator, fonts: &[Wanted], scope: Scope, google: bool) -> (Vec<FontResult>, bool) {
+    if ALLOW_FAMILY.load(Ordering::Relaxed) {
+        activate_family(state, activator, fonts, scope, google)
+    } else {
+        (activate_with(state, activator, fonts, scope, google), false)
+    }
 }
 
 fn activate_with(state: &AppState, activator: &Activator, fonts: &[Wanted], scope: Scope, google: bool) -> Vec<FontResult> {
@@ -1224,6 +1264,34 @@ mod tests {
         // A font already activated is not asked again; an unknown document is refused.
         assert!(activate_for_document(&state, &NOTHING, "Photoshop", Some("Poster.psd"), &[], false).is_err());
         assert!(activate_for_document(&state, &NOTHING, "Photoshop", Some("Other.psd"), &[], false).is_err());
+    }
+
+    #[test]
+    fn a_style_brings_its_family_along() {
+        let data = std::env::temp_dir().join(format!("typeshelf-api-{}", uuid::Uuid::new_v4()));
+        let state = AppState::for_tests(&data);
+        let [regular, bold] = ["TypeshelfFam-Regular", "TypeshelfFam-Bold"].map(|name| {
+            let path = current(&state).fonts_dir().join(format!("{name}.ttf"));
+            std::fs::write(&path, b"font").unwrap();
+            current(&state).lock().add_faces(&[face(&path, name, "1.0")]).unwrap();
+            path.to_string_lossy().into_owned()
+        });
+        let ask = [Wanted::named("TypeshelfFam-Regular")];
+
+        // Without the family, only the style asked for.
+        let (results, siblings) = (activate_with(&state, &NOTHING, &ask, Scope::Temporary, false), false);
+        assert_eq!(
+            (results.len(), siblings, scope_of(&state, &regular), scope_of(&state, &bold)),
+            (1, false, Scope::Temporary, Scope::None)
+        );
+
+        // With it, the other style is on too, and still only the one asked is answered.
+        let (results, siblings) = activate_family(&state, &NOTHING, &ask, Scope::Temporary, false);
+        assert_eq!((results.len(), results[0].name.as_str(), siblings), (1, "TypeshelfFam-Regular", true));
+        assert_eq!((scope_of(&state, &regular), scope_of(&state, &bold)), (Scope::Temporary, Scope::Temporary));
+        // A second time there is nothing new.
+        assert!(!activate_family(&state, &NOTHING, &ask, Scope::Temporary, false).1);
+        let _ = std::fs::remove_dir_all(data);
     }
 
     #[test]
