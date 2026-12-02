@@ -1688,7 +1688,7 @@ async function importPaths(paths: string[], folders = settings.folderCollections
   );
 }
 
-/** "3 files not supported (WOFF2, Type 1)": the formats Typeshelf does not read are named. */
+/** "3 files not supported (EOT, Type 1)": the formats Typeshelf does not read are named. */
 function unsupportedLabel(files: string[]): string {
   const kinds = new Set(
     files.map((f) => {

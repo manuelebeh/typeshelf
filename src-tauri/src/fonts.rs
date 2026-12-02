@@ -15,16 +15,17 @@ pub fn is_font_file(path: &Path) -> bool {
 }
 
 /// Other font formats, which Typeshelf does not read: an import counts them and leaves them alone.
-const UNSUPPORTED_EXTENSIONS: &[&str] = &["woff", "woff2", "eot", "fon", "fnt", "bdf", "pcf"];
+const UNSUPPORTED_EXTENSIONS: &[&str] = &["eot", "fon", "fnt", "bdf", "pcf"];
 
 fn is_unsupported_font(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| UNSUPPORTED_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// Whether a file is one the import turns into a plain font file: a classic Mac font or a Type 1.
+/// Whether a file is one the import turns into a plain font file: a classic Mac font, a Type 1 or a web font.
 fn is_classic(path: &Path) -> bool {
     crate::resfork::has_classic_extension(path)
         || crate::type1::has_type1_extension(path)
+        || crate::woff::has_woff_extension(path)
         || (path.extension().is_none() && (crate::resfork::is_extensionless_suitcase(path) || crate::type1::is_extensionless_lwfn(path)))
 }
 

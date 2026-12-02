@@ -173,7 +173,7 @@ export interface ImportSummary {
   /** Entries whose default copy now is the same version in the preferred format. */
   switched: number;
   failures: string[];
-  /** Fonts of a format Typeshelf does not read (WOFF, Type 1…), left out. */
+  /** Fonts of a format Typeshelf does not read (EOT, bitmap fonts…), left out. */
   unsupported: string[];
   /** Collections made from the folders imported. */
   collections: number;
