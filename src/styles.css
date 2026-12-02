@@ -1102,3 +1102,8 @@ dialog.guide { width: 520px; }
 .guide-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .guide .dialog-actions { display: flex; align-items: center; gap: 8px; }
 .guide-dots { flex: 1; text-align: center; letter-spacing: 4px; color: var(--muted, #888); }
+dialog.shortcuts { width: 440px; }
+.shortcuts-list { padding: 4px 20px 12px; max-height: 60vh; overflow: auto; }
+.shortcuts-list h3 { margin: 14px 0 4px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted, #888); }
+.shortcut-row { display: flex; justify-content: space-between; align-items: center; padding: 4px 0; border-top: 1px solid var(--line); }
+.shortcut-row kbd { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; }

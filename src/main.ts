@@ -4,6 +4,7 @@ import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { COMPARE_COLORS, COMPARE_MAX, compareSvgs, metricsTable, type Compared, type CompareMode } from "./compare";
+import { accelerator, display, displayAccelerator, find, SHORTCUTS } from "./shortcuts";
 import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type IconGlyph, type FaceDetails, type Instance, type GoogleCatalog, type GoogleFamily, type GoogleInstalled, type DuplicateCopy, type DuplicateGroup, type Collection, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type FontUsage, type DocumentReport, type HostState, type MigrationSource, type PluginApiStatus, type PluginInstallState, type Scope, type UpdateInfo, type SmartSet, type Tag } from "./api";
 import {
   categoryLabel,
@@ -425,6 +426,13 @@ const settings = {
   },
   set trayKeep(v: boolean) {
     store("trayKeep", String(v));
+  },
+  /** The key combination that brings Typeshelf forward from any application ("" when off). */
+  get globalShortcut(): string {
+    return stored("globalShortcut", "CommandOrControl+Alt+T");
+  },
+  set globalShortcut(v: string) {
+    store("globalShortcut", v);
   },
   /** Applications Typeshelf scripts itself (macOS), by name. */
   get scriptedHosts(): string[] {
@@ -5272,6 +5280,11 @@ function wire() {
       (on) => ($<HTMLInputElement>("#setting-autostart").checked = on),
       () => {},
     );
+    $<HTMLInputElement>("#setting-global").checked = !!settings.globalShortcut;
+    $<HTMLButtonElement>("#setting-global-key").disabled = !settings.globalShortcut;
+    $<HTMLElement>("#setting-global-key").textContent = settings.globalShortcut
+      ? displayAccelerator(settings.globalShortcut, /Mac/.test(navigator.userAgent))
+      : t("Off");
     $<HTMLInputElement>("#setting-plugins-ask").checked = settings.pluginsAsk;
     $<HTMLInputElement>("#setting-plugins-ask").disabled = !settings.plugins;
     api.pluginApiStatus().then(showPluginStatus, () => showPluginStatus(null));
@@ -5407,6 +5420,33 @@ function wire() {
     $<HTMLDialogElement>("#migrate-dialog").close();
     void importPaths([picked as string], true);
   });
+  $("#shortcuts-open").addEventListener("click", showShortcuts);
+  $("#shortcuts-close").addEventListener("click", () => $<HTMLDialogElement>("#shortcuts-dialog").close());
+  const globalKey = $<HTMLButtonElement>("#setting-global-key");
+  const globalOn = $<HTMLInputElement>("#setting-global");
+  globalOn.addEventListener("change", async () => {
+    const ok = await configureGlobalShortcut(globalOn.checked ? DEFAULT_GLOBAL : "");
+    if (!ok) globalOn.checked = !globalOn.checked;
+    globalKey.disabled = !globalOn.checked;
+  });
+  globalKey.addEventListener("click", () => {
+    globalKey.textContent = t("Press the keys…");
+    const capture = async (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        window.removeEventListener("keydown", capture, true);
+        void configureGlobalShortcut();
+        return;
+      }
+      const combo = accelerator(e);
+      if (!combo) return;
+      window.removeEventListener("keydown", capture, true);
+      await configureGlobalShortcut(combo);
+      void configureGlobalShortcut();
+    };
+    window.addEventListener("keydown", capture, true);
+  });
   $("#reveal-library").addEventListener("click", () => {
     if (state.lib) revealItemInDir(state.lib.root).catch((e) => toast(String(e), true));
   });
@@ -5431,15 +5471,10 @@ function wire() {
   document.addEventListener("keydown", (e) => {
     const typing = (e.target as HTMLElement).closest("input, select, textarea, [contenteditable], dialog");
     const mac = /Mac/.test(navigator.userAgent);
-    const step =
-      mac && e.metaKey && !e.shiftKey && !e.altKey
-        ? ({ "[": -1, "]": 1 } as Record<string, -1 | 1>)[e.key]
-        : !mac && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
-          ? ({ ArrowLeft: -1, ArrowRight: 1 } as Record<string, -1 | 1>)[e.key]
-          : undefined;
-    if (step && !typing) {
+    const shortcut = find(e, mac);
+    if (shortcut && (shortcut.typing || !typing)) {
       e.preventDefault();
-      goHistory(step);
+      runShortcut(shortcut.id);
       return;
     }
     if (e.key === "Escape") {
@@ -5452,10 +5487,6 @@ function wire() {
       else if (!typing && state.picked.size) selectFamily(state.selected);
       else if (!typing && designActive()) closeDesign();
       else if (!typing && state.selected) selectFamily(null);
-    }
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
-      e.preventDefault();
-      $<HTMLInputElement>("#search").focus();
     }
   });
 
@@ -5625,6 +5656,106 @@ async function showMigration() {
   };
 }
 
+/** The families a keyboard action reaches: the ticked ones, else the selected one. */
+function actionTargets(): Family[] {
+  const picked = pickedFamilies();
+  if (picked.length) return picked;
+  const one = state.selected && !state.selected.startsWith("g:") ? familyByKey(state.selected) : null;
+  return one ? [one] : [];
+}
+
+function runShortcut(id: string) {
+  const click = (selector: string) => $<HTMLElement>(selector).click();
+  const targets = actionTargets();
+  const needs = (n = 1) => {
+    if (targets.length >= n) return true;
+    toast(n > 1 ? t("Select at least two families first.") : t("Select a family first."));
+    return false;
+  };
+  switch (id) {
+    case "toggle": {
+      if (!needs()) return;
+      const own = targets.filter((f) => !f.system && f.paths.length);
+      if (!own.length) return void toast(t("System fonts are always active."));
+      void setScope(own, own.every((f) => activation(f) !== "inactive") ? "none" : "persistent");
+      return;
+    }
+    case "star":
+      if (needs()) void setStarredAll(targets, !targets.every((f) => f.starred));
+      return;
+    case "reveal": {
+      const path = targets[0]?.paths[0];
+      if (!needs()) return;
+      if (path) revealItemInDir(path).catch((e) => toast(String(e), true));
+      return;
+    }
+    case "remove": {
+      if (!needs()) return;
+      const kept = targets.filter((f) => f.inLibrary);
+      if (kept.length) void removeFamilies(kept);
+      return;
+    }
+    case "compare":
+      if (needs(2)) openCompare(targets);
+      return;
+    case "inspector":
+      return click("#inspector-button");
+    case "grid":
+    case "rows":
+      return click(`[data-view="${id}"]`);
+    case "bigger":
+      return setPreviewSize(state.previewSize * 1.15 + 1);
+    case "smaller":
+      return setPreviewSize(state.previewSize / 1.15 - 1);
+    case "search":
+      return $<HTMLInputElement>("#search").focus();
+    case "back":
+      return goHistory(-1);
+    case "forward":
+      return goHistory(1);
+    case "import":
+      return void importDialog();
+    case "collection":
+      return void newCollection();
+    case "settings":
+      return click("#settings-button");
+    case "shortcuts":
+      return showShortcuts();
+  }
+}
+
+/** The list of keyboard shortcuts, grouped. */
+function showShortcuts() {
+  const mac = /Mac/.test(navigator.userAgent);
+  const groups = [...new Set(SHORTCUTS.map((s) => s.group))];
+  $("#shortcuts-list").innerHTML = groups
+    .map(
+      (g) => `<h3>${esc(t(g))}</h3>` +
+        SHORTCUTS.filter((s) => s.group === g)
+          .map((s) => `<div class="shortcut-row"><span>${esc(t(s.label))}</span><kbd>${esc(display(s.keys, mac))}</kbd></div>`)
+          .join(""),
+    )
+    .join("");
+  const dialog = $<HTMLDialogElement>("#shortcuts-dialog");
+  if (!dialog.open) dialog.showModal();
+}
+
+const DEFAULT_GLOBAL = "CommandOrControl+Alt+T";
+
+/** Hands the global shortcut (the one that brings Typeshelf forward) to the backend. */
+async function configureGlobalShortcut(value = settings.globalShortcut) {
+  const button = document.querySelector<HTMLElement>("#setting-global-key");
+  try {
+    await api.globalShortcutSet(value || null);
+    settings.globalShortcut = value;
+    if (button) button.textContent = value ? displayAccelerator(value, /Mac/.test(navigator.userAgent)) : t("Off");
+    return true;
+  } catch (e) {
+    toast(t("This shortcut cannot be used: {error}", { error: String(e) }), true);
+    return false;
+  }
+}
+
 async function importDialog(directory = false) {
   const picked = await open({
     multiple: true,
@@ -5662,6 +5793,10 @@ async function start() {
   configurePlugins();
   configureHosts();
   void configureTray();
+  void configureGlobalShortcut();
+  listen("focus-search", () => $<HTMLInputElement>("#search").focus()).catch(() => {
+    /* not running inside Tauri */
+  });
   // Not right at the start: the library and the plugins come first.
   window.setTimeout(maybeCheckForUpdate, 10_000);
   // Plugins come and go with their application: the button follows.

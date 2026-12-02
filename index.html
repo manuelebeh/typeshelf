@@ -183,6 +183,13 @@
         </div>
       </form>
     </dialog>
+    <dialog id="shortcuts-dialog" class="settings shortcuts">
+      <form method="dialog">
+        <div class="settings-head"><h2 data-i18n>Keyboard shortcuts</h2></div>
+        <div id="shortcuts-list" class="shortcuts-list"></div>
+        <div class="dialog-actions"><button type="button" id="shortcuts-close" data-i18n>Close</button></div>
+      </form>
+    </dialog>
     <dialog id="settings-dialog" class="settings">
       <form method="dialog">
         <div class="settings-head">
@@ -220,6 +227,14 @@
             <div class="form-field">
               <label class="check"><input id="setting-tray" type="checkbox" /> <span id="setting-tray-label" data-i18n>Keep Typeshelf in the menu bar when the window is closed</span></label>
               <label class="check"><input id="setting-autostart" type="checkbox" /> <span data-i18n>Open Typeshelf when I log in</span></label>
+            </div>
+          </div>
+          <div class="form-row">
+            <span class="form-label" data-i18n>Keyboard</span>
+            <div class="form-field">
+              <label class="check"><input id="setting-global" type="checkbox" /> <span data-i18n>Bring Typeshelf forward from any application</span></label>
+              <button type="button" id="setting-global-key" class="mono" data-i18n-attr="title" title="Click, then press the new keys"></button>
+              <button type="button" id="shortcuts-open" data-i18n>Keyboard shortcuts</button>
             </div>
           </div>
           <div class="form-row">
