@@ -374,6 +374,7 @@ const commands: Record<string, (a: any) => unknown> = {
     { id: "suitcase", name: "Suitcase Fusion", path: "/Users/demo/Library/Extensis/Suitcase Fusion", fonts: 1240, more: false },
     { id: "fontexplorer", name: "FontExplorer X", path: "/Users/demo/Library/Application Support/FontExplorer X", fonts: 50000, more: true },
   ],
+  global_shortcut_set: () => null,
   hosts_status: () => demoHosts,
   hosts_config: ({ enabled }: { enabled: string[] }) => demoHosts.map((h) => ({ ...h, enabled: enabled.includes(h.name) })),
   plugin_install: ({ id }: { id: string }) => {

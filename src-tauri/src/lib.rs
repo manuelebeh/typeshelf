@@ -1327,6 +1327,19 @@ fn plugin_api_config(enabled: bool, google: bool, family: bool, ask: bool) -> pl
 
 /// The design applications whose Typeshelf plugin is running.
 /// The applications Typeshelf can script itself, and which of them are turned on.
+/// Sets the key combination that brings Typeshelf forward from any application (`None` turns it off).
+#[tauri::command]
+fn global_shortcut_set(app: AppHandle, accelerator: Option<String>) -> CmdResult<()> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let shortcuts = app.global_shortcut();
+    shortcuts.unregister_all().map_err(|e| e.to_string())?;
+    if let Some(accelerator) = accelerator.filter(|a| !a.is_empty()) {
+        let shortcut: tauri_plugin_global_shortcut::Shortcut = accelerator.parse().map_err(|e| format!("{e}"))?;
+        shortcuts.register(shortcut).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn hosts_status() -> Vec<hosts::HostState> {
     hosts::status()
@@ -1455,6 +1468,21 @@ pub fn run() {
             request_open(app, args.iter().skip(1).map(|a| Path::new(&cwd).join(a)));
         }))
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _, event| {
+                    // The shortcut that brings Typeshelf forward, with the cursor in the search field.
+                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.unminimize();
+                            let _ = window.set_focus();
+                        }
+                        let _ = app.emit("focus-search", ());
+                    }
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1560,6 +1588,7 @@ pub fn run() {
             plugin_uninstall,
             bridge_apps,
             hosts_status,
+            global_shortcut_set,
             hosts_config,
             bridge_apply,
             bridge_drop,
@@ -2182,5 +2211,20 @@ mod tests {
         assert!(lookup_face(&state, "sys-inconnu-0").is_none());
 
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use tauri_plugin_global_shortcut::Shortcut;
+
+    /// The strings the settings produce are understood by the plugin.
+    #[test]
+    fn the_accelerators_of_the_settings_parse() {
+        for accelerator in ["CommandOrControl+Alt+T", "CommandOrControl+Shift+F5", "Alt+Space", "CommandOrControl+Digit1"] {
+            assert!(accelerator.parse::<Shortcut>().is_ok(), "{accelerator}");
+        }
+        assert!("T".parse::<Shortcut>().is_ok());
+        assert!("Nonsense+".parse::<Shortcut>().is_err());
     }
 }
