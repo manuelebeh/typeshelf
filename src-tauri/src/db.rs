@@ -404,6 +404,11 @@ fn apply(tx: &Transaction, op: &Op, here: &Here) -> rusqlite::Result<()> {
         Op::SetDelete { id } => {
             tx.execute("DELETE FROM smart_set WHERE id = ?1", [id])?;
         }
+        Op::FamilyRename { ids, family } => {
+            for id in ids {
+                tx.execute("UPDATE face SET family = ?1 WHERE id = ?2", params![family, entry(tx, id)?])?;
+            }
+        }
         Op::FamilyNote { family, note } => {
             if note.is_empty() {
                 tx.execute("DELETE FROM family_note WHERE family = ?1", [family])?;

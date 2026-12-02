@@ -1010,6 +1010,11 @@ button.look:hover { background: var(--card-hover); border-color: var(--line-stro
 button.look:disabled { opacity: 0.55; }
 .look.conflicts .stat-label { color: var(--danger); }
 .look.duplicates .stat-label { color: var(--orange); }
+.merge-row { display: flex; gap: 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+.merge-row input { flex: 1; min-width: 0; padding: 6px 10px; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+.other-row { grid-template-columns: minmax(0, 1fr) auto; }
+.look.others .stat-label { color: var(--accent, var(--text-2)); }
+.look.merge .stat-label { color: var(--orange); }
 .insights-heading { margin: 24px 0 12px; font-size: 13px; font-weight: 600; }
 .insights-bar { position: sticky; top: -10px; z-index: 1; display: flex; gap: 8px; padding: 10px 0; background: var(--bg); }
 .insights-bar .spacer { flex: 1; }

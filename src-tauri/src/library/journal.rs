@@ -135,6 +135,9 @@ pub enum Op {
     SetUpdate { id: String, name: String, query: String },
     #[serde(rename = "set.delete")]
     SetDelete { id: String },
+    /// Gives these fonts another family name, in the library only: the files are not touched.
+    #[serde(rename = "family.rename")]
+    FamilyRename { ids: Vec<String>, family: String },
     /// Kept by family name, so it outlives the files: an empty note removes it.
     #[serde(rename = "family.note")]
     FamilyNote { family: String, note: String },
@@ -318,9 +321,13 @@ mod tests {
     #[test]
     fn family_notes_are_read_back() {
         let path = temp();
-        let events = vec![event(1, Op::FamilyNote { family: "Inter".into(), note: "Titles\nonly".into() })];
+        let events = vec![
+            event(1, Op::FamilyNote { family: "Inter".into(), note: "Titles\nonly".into() }),
+            event(2, Op::FamilyRename { ids: vec!["a".into()], family: "Inter".into() }),
+        ];
         append(&path, &events).unwrap();
-        assert!(fs::read_to_string(&path).unwrap().contains("\"family.note\""));
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"family.note\"") && text.contains("\"family.rename\""));
         assert_eq!(read(&path).unwrap().events, events);
         let _ = fs::remove_file(path);
     }

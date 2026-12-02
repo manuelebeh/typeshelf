@@ -242,12 +242,33 @@ export interface FontUsage {
   at: number;
 }
 
+/** A font that another application activated. */
+export interface OtherFont {
+  path: string;
+  family: string;
+  style: string;
+  psName: string;
+  /** The application it seems to come from, from where the file is ("Adobe Fonts", "Other"…). */
+  source: string;
+}
+
+/** Families of the library that look like pieces of one. */
+export interface MergeGroup {
+  /** The name that suits best, to start from. */
+  suggested: string;
+  families: { name: string; styles: number }[];
+}
+
 export interface Insights {
   faces: number;
   activeFaces: number;
   groups: DuplicateGroup[];
   extraCopies: number;
   extraBytes: number;
+  others: OtherFont[];
+  /** Fonts turned on for documents lately. */
+  auto: { fonts: number; events: number; total: number };
+  merges: MergeGroup[];
 }
 
 export interface GoogleFamily {
@@ -374,6 +395,7 @@ export interface BridgeResult {
 
 export const api = {
   insights: (refresh: boolean) => invoke<Insights>("insights", { refresh }),
+  mergeFamilies: (families: string[], into: string) => invoke<void>("merge_families", { families, into }),
   trashCopies: (paths: string[]) => invoke<string[]>("trash_copies", { paths }),
   loadLibrary: () => invoke<Library>("load_library"),
   listLibraries: () => invoke<LibraryInfo[]>("list_libraries"),

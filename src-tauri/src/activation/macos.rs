@@ -1,4 +1,5 @@
 use crate::model::Scope;
+use core_foundation::array::{CFArray, CFArrayRef};
 use core_foundation::base::{CFRelease, TCFType};
 use core_foundation::error::{CFError, CFErrorRef};
 use core_foundation::string::{CFString, CFStringRef};
@@ -22,6 +23,7 @@ extern "C" {
     fn CTFontManagerGetScopeForURL(url: CFURLRef) -> u32;
     fn CTFontCreateWithName(name: CFStringRef, size: f64, matrix: *const c_void) -> *const c_void;
     fn CTFontCopyPostScriptName(font: *const c_void) -> CFStringRef;
+    fn CTFontManagerCopyAvailableFontURLs() -> CFArrayRef;
 }
 
 fn url(path: &Path) -> Result<CFURL, String> {
@@ -85,6 +87,18 @@ pub fn system_scope(path: &Path) -> Option<Scope> {
         SCOPE_SESSION | 1 => Scope::Temporary,
         _ => Scope::Persistent,
     })
+}
+
+/// Every font file CoreText can use right now, wherever it is: installed, activated by Typeshelf, or by another application.
+pub fn registered_files() -> Vec<std::path::PathBuf> {
+    unsafe {
+        let raw = CTFontManagerCopyAvailableFontURLs();
+        if raw.is_null() {
+            return Vec::new();
+        }
+        let urls: CFArray<*const c_void> = CFArray::wrap_under_create_rule(raw);
+        urls.iter().filter_map(|u| CFURL::wrap_under_get_rule(*u as CFURLRef).to_path()).collect()
+    }
 }
 
 /// Whether any application can use a font with this PostScript name right now: installed,

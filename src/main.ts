@@ -254,7 +254,7 @@ const state = {
   googleQuery: "",
   insights: null as Insights | null,
   insightsError: null as string | null,
-  insightsView: "overview" as "overview" | "conflicts" | "duplicates",
+  insightsView: "overview" as InsightsView,
   /** Files ticked for the Trash. */
   insightsSelected: new Set<string>(),
   insightsLimit: 100,
@@ -266,11 +266,13 @@ const state = {
 
 const INSIGHTS_PAGE = 100;
 
+type InsightsView = "overview" | "conflicts" | "duplicates" | "others" | "merge";
+
 /** Where the user has been in the sidebar, for Back and Forward. `current` is what is shown now. */
 interface Place {
   sidebar: string;
   navPicked: string[];
-  insightsView: "overview" | "conflicts" | "duplicates";
+  insightsView: InsightsView;
   /** The family that was selected in it. */
   selected: string | null;
 }
@@ -2386,9 +2388,22 @@ function renderInsights() {
   list.classList.remove("rows");
   const data = state.insights;
   const view = state.insightsView;
-  $("#list-title").textContent = view === "conflicts" ? t("Conflicts") : view === "duplicates" ? t("Duplicates") : t("Insights");
+  const titles: Record<InsightsView, string> = {
+    overview: t("Insights"),
+    conflicts: t("Conflicts"),
+    duplicates: t("Duplicates"),
+    others: t("Activated by other apps"),
+    merge: t("Families to merge"),
+  };
+  $("#list-title").textContent = titles[view];
   const groups = insightsGroups();
-  $("#list-subtitle").textContent = data && view !== "overview" ? tn(groups.length, "{n} font", "{n} fonts") : "";
+  const counted = view === "others" ? data?.others.length : view === "merge" ? data?.merges.length : groups.length;
+  $("#list-subtitle").textContent =
+    data && view !== "overview"
+      ? view === "merge"
+        ? tn(counted ?? 0, "{n} group", "{n} groups")
+        : tn(counted ?? 0, "{n} font", "{n} fonts")
+      : "";
   list.classList.toggle("is-empty", !data);
   if (!data) {
     list.innerHTML = state.insightsError
@@ -2396,7 +2411,14 @@ function renderInsights() {
       : `<div class="empty"><p>${t("Looking for duplicates…")}</p></div>`;
     return;
   }
-  list.innerHTML = view === "overview" ? renderInsightsOverview(data) : renderInsightsDetail(groups);
+  list.innerHTML =
+    view === "overview"
+      ? renderInsightsOverview(data)
+      : view === "others"
+        ? renderInsightsOthers(data)
+        : view === "merge"
+          ? renderInsightsMerge(data)
+          : renderInsightsDetail(groups);
 }
 
 function renderInsightsOverview(data: Insights): string {
@@ -2404,7 +2426,7 @@ function renderInsightsOverview(data: Insights): string {
   const number = (n: number) => n.toLocaleString(dateLocale());
   const stat = (label: string, value: number, note = "") =>
     `<div class="stat"><span class="stat-label">${esc(label)}</span><span class="stat-value">${number(value)}</span><span class="stat-note">${esc(note)}</span></div>`;
-  const card = (view: "conflicts" | "duplicates", label: string, value: number, note: string) =>
+  const card = (view: Exclude<InsightsView, "overview">, label: string, value: number, note: string) =>
     `<button class="stat look ${view}" data-insights="open" data-view-name="${view}" ${value ? "" : "disabled"}>
        <span class="stat-label">${esc(label)}</span><span class="stat-value">${number(value)}</span><span class="stat-note">${esc(note)}</span>
      </button>`;
@@ -2412,16 +2434,20 @@ function renderInsightsOverview(data: Insights): string {
       ${stat(t("Fonts"), data.faces)}
       ${stat(t("Active now"), data.activeFaces)}
       ${stat(t("Extra copies"), data.extraCopies, data.extraCopies ? t("about {size}", { size: sizeOf(data.extraBytes) }) : "")}
+      ${stat(
+        t("Automatic activations"),
+        data.auto.events,
+        data.auto.events ? tn(data.auto.fonts, "{n} font, last 30 days", "{n} fonts, last 30 days") : t("None in the last 30 days"),
+      )}
     </div>
     <h2 class="insights-heading">${t("Needs a look")}</h2>
-    ${
-      data.groups.length
-        ? `<div class="stats">
-            ${card("conflicts", t("Conflicts"), conflicts, t("fonts that apps may mix up"))}
-            ${card("duplicates", t("Duplicates"), data.groups.length, t("fonts present in several files"))}
-          </div>`
-        : `<p class="muted">${t("No duplicates: every font comes from a single file.")}</p>`
-    }
+    <div class="stats">
+      ${card("conflicts", t("Conflicts"), conflicts, t("fonts that apps may mix up"))}
+      ${card("duplicates", t("Duplicates"), data.groups.length, t("fonts present in several files"))}
+      ${card("others", t("Activated by other apps"), data.others.length, t("fonts Typeshelf does not manage"))}
+      ${card("merge", t("Families to merge"), data.merges.length, t("that look like parts of one"))}
+    </div>
+    ${data.groups.length ? "" : `<p class="muted">${t("No duplicates: every font comes from a single file.")}</p>`}
     ${
       documentReports.length
         ? `<h2 class="insights-heading">${t("Documents")}</h2>
@@ -2476,6 +2502,81 @@ function renderInsightsDetail(groups: DuplicateGroup[]): string {
     ${groups.length > shown.length ? `<button class="more-button" data-insights="more">${t("Show more")}</button>` : ""}`;
 }
 
+/** Fonts that other applications activated, by the application they seem to come from. */
+function renderInsightsOthers(data: Insights): string {
+  const shown = data.others.slice(0, state.insightsLimit);
+  const sources = [...new Set(shown.map((f) => f.source))];
+  const rows = (source: string) =>
+    shown
+      .filter((f) => f.source === source)
+      .map((f) => {
+        const folder = f.path.slice(0, -fileName(f.path).length - 1);
+        return `<div class="copy-row other-row">
+          <span class="copy-file">
+            <span class="copy-name">${esc(f.family)} <span class="muted">${esc(f.style)}</span></span>
+            <button class="link copy-folder" data-insights="reveal" data-file="${esc(f.path)}" title="${esc(t("Show in the folder"))}">${esc(folder)}</button>
+          </span>
+          <span class="copy-meta mono">${esc(f.psName)}</span>
+        </div>`;
+      })
+      .join("");
+  return `<div class="insights-bar">
+      <button data-insights="back">‹ ${t("Insights")}</button>
+    </div>
+    <p class="muted small">${t("These fonts are on for every application, but another one turned them on. Typeshelf leaves them alone; add them to the library to manage them here.")}</p>
+    ${sources
+      .map((source) => {
+        const count = data.others.filter((f) => f.source === source).length;
+        return `<section class="dup-group">
+          <h3>${esc(source === "Other" ? t("Other") : source)} <span class="muted">${tn(count, "{n} font", "{n} fonts")}</span>
+            <button class="link" data-insights="adopt" data-source="${esc(source)}">${t("Add to the library")}</button></h3>
+          ${rows(source)}
+        </section>`;
+      })
+      .join("")}
+    ${data.others.length ? "" : `<p class="muted">${t("No other application has turned fonts on.")}</p>`}
+    ${data.others.length > shown.length ? `<button class="more-button" data-insights="more">${t("Show more")}</button>` : ""}`;
+}
+
+/** Families of the library that look like pieces of one, each with the name to give them. */
+function renderInsightsMerge(data: Insights): string {
+  const shown = data.merges.slice(0, state.insightsLimit);
+  return `<div class="insights-bar">
+      <button data-insights="back">‹ ${t("Insights")}</button>
+    </div>
+    <p class="muted small">${t("Merging only changes the family name in the library: the font files are not touched, and favorites, tags and collections stay.")}</p>
+    ${shown
+      .map(
+        (g, i) => `<section class="dup-group">
+          <h3>${g.families.map((f) => `${esc(f.name)} <span class="muted">${tn(f.styles, "{n} style", "{n} styles")}</span>`).join(" · ")}</h3>
+          <div class="merge-row">
+            <input type="text" data-merge-name="${i}" value="${esc(g.suggested)}" aria-label="${esc(t("Family name after the merge"))}" spellcheck="false" />
+            <button data-insights="merge" data-index="${i}">${t("Merge")}</button>
+          </div>
+        </section>`,
+      )
+      .join("")}
+    ${data.merges.length ? "" : `<p class="muted">${t("No families to merge.")}</p>`}
+    ${data.merges.length > shown.length ? `<button class="more-button" data-insights="more">${t("Show more")}</button>` : ""}`;
+}
+
+async function mergeGroup(index: number) {
+  const group = state.insights?.merges[index];
+  const into = document.querySelector<HTMLInputElement>(`[data-merge-name="${index}"]`)?.value.trim();
+  if (!group || !into || !canEdit()) return;
+  const names = group.families.map((f) => f.name);
+  await run(api.mergeFamilies(names, into), t("{n} families merged into {name}", { n: names.length, name: into }));
+}
+
+/** Adds fonts that other applications activated to the library, where they stay where they are. */
+async function adoptOthers(source: string) {
+  if (!canEdit()) return;
+  const paths = [...new Set((state.insights?.others ?? []).filter((f) => f.source === source).map((f) => f.path))];
+  toast(t("Importing…"), false, 60_000);
+  const summary = await run(api.importPaths(paths, false));
+  if (summary) toast(tn(summary.imported, "{n} style added to the library", "{n} styles added to the library"));
+}
+
 function selectMenu(): (MenuItem | "-")[] {
   const apply = (rule: SelectRule) => () => {
     state.insightsSelected = selectByRule(rule, insightsGroups(), state.insights!.groups, state.insightsSelected);
@@ -2526,6 +2627,8 @@ function insightsClick(target: HTMLElement) {
   const action = el.dataset.insights;
   if (action === "select") return menuBelow(el, selectMenu());
   if (action === "trash") return void trashSelected();
+  if (action === "merge") return void mergeGroup(Number(el.dataset.index));
+  if (action === "adopt") return void adoptOthers(el.dataset.source!);
   if (action === "reveal") return void revealItemInDir(el.dataset.file!).catch((e) => toast(String(e), true));
   if (action === "document") {
     const report = documentReports.find((r) => reportKey(r) === el.dataset.key);
@@ -2537,7 +2640,7 @@ function insightsClick(target: HTMLElement) {
     loadInsights(true);
   } else if (action === "more") state.insightsLimit += INSIGHTS_PAGE;
   else if (action === "back" || action === "open") {
-    state.insightsView = action === "back" ? "overview" : (el.dataset.viewName as "conflicts" | "duplicates");
+    state.insightsView = action === "back" ? "overview" : (el.dataset.viewName as InsightsView);
     state.insightsSelected.clear();
     state.insightsLimit = INSIGHTS_PAGE;
     $("#family-list").scrollTop = 0;
