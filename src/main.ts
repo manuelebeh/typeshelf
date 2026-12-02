@@ -98,7 +98,10 @@ interface Family {
 
 type Activation = "inactive" | "temporary" | "persistent" | "mixed" | "system" | "missing";
 type Tab = "specimen" | "styles" | "glyphs" | "languages" | "features" | "axes" | "info";
-type Sort = "name" | "name-desc" | "recent" | "used" | "styles";
+type MenuSort = "name" | "name-desc" | "recent" | "used" | "styles";
+/** What a column header can sort by, on top of the orders of the sort menu. */
+type ColumnSort = "format" | "class" | "designer" | "foundry" | "version" | "glyphs";
+type Sort = MenuSort | ColumnSort;
 type Theme = "auto" | "light" | "dark";
 type View = "grid" | "rows";
 
@@ -158,7 +161,7 @@ const scriptLabels = (): Record<string, string> => ({
   hangul: t("Hangul (Korean)"),
 });
 
-const sortLabels = (): Record<Sort, string> => ({
+const sortLabels = (): Record<MenuSort, string> => ({
   name: t("Name (A → Z)"),
   "name-desc": t("Name (Z → A)"),
   recent: t("Date added (newest first)"),
@@ -971,6 +974,14 @@ const passes = (fam: Family, filter: Filter) =>
 const inSidebar = (fam: Family) =>
   state.navPicked.size > 1 ? [...state.navPicked].some((key) => matches(fam, key)) : matches(fam, state.sidebar);
 
+const columnTexts: Partial<Record<Sort, (fam: Family) => string>> = {
+  format: (fam) => formatOf(fam.rep.path),
+  class: (fam) => classLabels()[fam.classification] ?? "",
+  designer: (fam) => fam.rep.designer ?? "",
+  foundry: (fam) => fam.rep.manufacturer ?? "",
+  version: (fam) => fam.rep.version ?? "",
+};
+
 function visibleFamilies(): Family[] {
   const list = state.families.filter(
     (fam) => inSidebar(fam) && passes(fam, state.filter) && matchesSearchIn(fam, state.search, settings.searchIn),
@@ -982,6 +993,15 @@ function visibleFamilies(): Family[] {
   else if (state.sort === "used" || (state.sort === "name" && state.sidebar === "used" && state.navPicked.size < 2)) {
     list.sort((a, b) => (b.used?.at ?? 0) - (a.used?.at ?? 0));
   } else if (state.sort === "styles") list.sort((a, b) => b.faces.length - a.faces.length);
+  else if (state.sort === "glyphs") list.sort((a, b) => b.rep.glyphCount - a.rep.glyphCount);
+  else if (columnTexts[state.sort]) {
+    // Text columns: A → Z, what is empty last.
+    const text = columnTexts[state.sort]!;
+    list.sort((a, b) => {
+      const [x, y] = [text(a), text(b)];
+      return x === y ? 0 : !x ? 1 : !y ? -1 : byName.compare(x, y);
+    });
+  }
   return list;
 }
 
@@ -3069,15 +3089,15 @@ const columnDefs = (): Record<ColumnId, ColumnDef> => {
   };
   return {
     star: { label: "★", family: starButton, face: () => "" },
-    format: { label: t("Format"), family: (fam) => formatOf(fam.rep.path), face: (f) => formatOf(f.path) },
+    format: { label: t("Format"), family: (fam) => formatOf(fam.rep.path), face: (f) => formatOf(f.path), sort: "format" },
     added: { label: t("Added"), family: (fam) => dateOf(fam.addedAt), face: (f) => dateOf(f.addedAt), sort: "recent" },
     styles: { label: t("Styles"), family: (fam) => String(fam.faces.length), face: () => "", sort: "styles" },
-    class: { label: t("Class"), family: (fam) => text(classLabels()[fam.classification]), face: (f) => text(classLabels()[f.classification]) },
+    class: { label: t("Class"), family: (fam) => text(classLabels()[fam.classification]), face: (f) => text(classLabels()[f.classification]), sort: "class" },
     weight: { label: t("Weight"), family: weights, face: (f) => String(f.weight) },
-    designer: { label: t("Designer"), family: (fam) => text(fam.rep.designer), face: (f) => text(f.designer) },
-    foundry: { label: t("Foundry"), family: (fam) => text(fam.rep.manufacturer), face: (f) => text(f.manufacturer) },
-    version: { label: t("Version"), family: (fam) => text(fam.rep.version), face: (f) => text(f.version) },
-    glyphs: { label: t("Glyphs"), family: (fam) => String(fam.rep.glyphCount), face: (f) => String(f.glyphCount) },
+    designer: { label: t("Designer"), family: (fam) => text(fam.rep.designer), face: (f) => text(f.designer), sort: "designer" },
+    foundry: { label: t("Foundry"), family: (fam) => text(fam.rep.manufacturer), face: (f) => text(f.manufacturer), sort: "foundry" },
+    version: { label: t("Version"), family: (fam) => text(fam.rep.version), face: (f) => text(f.version), sort: "version" },
+    glyphs: { label: t("Glyphs"), family: (fam) => String(fam.rep.glyphCount), face: (f) => String(f.glyphCount), sort: "glyphs" },
     variable: { label: t("Variable"), family: (fam) => (fam.variable ? t("Variable") : ""), face: (f) => (f.variable ? t("Variable") : "") },
     tags: { label: t("Tags"), family: (fam) => chips(fam), face: () => "" },
     used: { label: t("Last used"), family: (fam) => esc(usedLabel(fam)), face: () => "", sort: "used" },
@@ -4991,7 +5011,7 @@ function wire() {
               renderList();
             },
           }))
-        : (Object.entries(sortLabels()) as [Sort, string][]).map(([key, label]) => ({
+        : (Object.entries(sortLabels()) as [MenuSort, string][]).map(([key, label]) => ({
         label: `${state.sort === key ? "✓" : "  "} ${label}`,
         action: () => {
           state.sort = key;
