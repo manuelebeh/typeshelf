@@ -755,6 +755,7 @@ mod tests {
     }
 
     /// Every PowerShell script parses, whether or not Office is installed (nothing is run).
+    /// The timeout is generous: PowerShell can take a long time to start on a busy CI machine.
     #[cfg(windows)]
     #[test]
     fn the_windows_scripts_parse() {
@@ -766,7 +767,7 @@ mod tests {
                     "powershell.exe",
                     &["-NoProfile", "-NonInteractive", "-Command", check],
                     &[("TS_CODE", code.as_str())],
-                    Duration::from_secs(30),
+                    Duration::from_secs(180),
                 );
                 assert!(out.is_ok(), "{}: {:?}", host.name, out);
             }
