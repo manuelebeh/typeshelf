@@ -72,6 +72,28 @@ pub fn format_of(path: &Path) -> Format {
     }
 }
 
+/// The format the file's own header tells (`OTTO` is CFF, a TrueType header is TrueType; a
+/// collection answers for its first font), the extension when the file cannot be read.
+pub fn format_of_file(path: &Path) -> Format {
+    use std::io::{Read, Seek, SeekFrom};
+    let sniff = || -> Option<Format> {
+        let mut file = std::fs::File::open(path).ok()?;
+        let mut head = [0u8; 16];
+        file.read_exact(&mut head).ok()?;
+        if &head[..4] == b"ttcf" {
+            let offset = u32::from_be_bytes(head[12..16].try_into().ok()?);
+            file.seek(SeekFrom::Start(u64::from(offset))).ok()?;
+            file.read_exact(&mut head[..4]).ok()?;
+        }
+        match &head[..4] {
+            b"OTTO" => Some(Format::OpenType),
+            [0, 1, 0, 0] | b"true" => Some(Format::TrueType),
+            _ => None,
+        }
+    };
+    sniff().unwrap_or_else(|| format_of(path))
+}
+
 /// 1 for a copy in the preferred format, 0 otherwise (always 0 without a preference).
 pub fn rank(path: &Path, preference: Preference) -> u8 {
     let wanted = match preference {
@@ -79,7 +101,7 @@ pub fn rank(path: &Path, preference: Preference) -> u8 {
         Preference::OpenType => Format::OpenType,
         Preference::TrueType => Format::TrueType,
     };
-    u8::from(format_of(path) == wanted)
+    u8::from(format_of_file(path) == wanted)
 }
 
 /// Folders where browsers keep their caches and profiles, and where web fonts are kept.
@@ -139,6 +161,24 @@ mod tests {
         assert_eq!(rank(Path::new("A.otf"), Preference::OpenType), 1);
         assert_eq!(rank(Path::new("A.ttf"), Preference::OpenType), 0);
         assert_eq!(rank(Path::new("A.ttf"), Preference::Any), 0);
+    }
+
+    #[test]
+    fn the_header_beats_the_extension() {
+        let dir = std::env::temp_dir().join(format!("typeshelf-fmt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, bytes: &[u8]| {
+            let p = dir.join(name);
+            std::fs::write(&p, bytes).unwrap();
+            p
+        };
+        assert_eq!(format_of_file(&write("a.ttf", b"OTTO\0\0\0\0\0\0\0\0\0\0\0\0")), Format::OpenType);
+        assert_eq!(format_of_file(&write("b.otf", &[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), Format::TrueType);
+        let mut ttc = b"ttcf\0\x01\0\0\0\0\0\x01\0\0\0\x10".to_vec();
+        ttc.extend_from_slice(b"OTTO");
+        assert_eq!(format_of_file(&write("c.ttc", &ttc)), Format::OpenType);
+        assert_eq!(format_of_file(&write("d.otf", b"junk")), Format::OpenType, "extension when unreadable");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

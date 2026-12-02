@@ -1455,7 +1455,10 @@ mod tests {
         fs::create_dir_all(&source).unwrap();
         let (ttf, otf) = (source.join("a.ttf"), source.join("a.otf"));
         fs::copy(&font, &ttf).unwrap();
-        fs::copy(&font, &otf).unwrap();
+        // The header says CFF, as the extension does.
+        let mut bytes = fs::read(&font).unwrap();
+        bytes[..4].copy_from_slice(b"OTTO");
+        fs::write(&otf, bytes).unwrap();
         let path = |p: &Path| vec![p.to_string_lossy().into_owned()];
         let first = import_preferring(&state, path(&ttf), false, formats::Preference::OpenType).unwrap();
         assert_eq!((first.imported > 0, first.switched), (true, 0));
