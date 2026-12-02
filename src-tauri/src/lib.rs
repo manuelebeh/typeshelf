@@ -21,7 +21,7 @@ mod versions;
 use library::journal::Op;
 use library::{manage, OpenLibrary};
 use machine::{MachineDb, UsageEvent, Use};
-use model::{every_copy, Face, FaceDetails, ImportSummary, Library, Scope};
+use model::{every_copy, Face, FaceDetails, GlyphOutline, ImportSummary, Library, Scope};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1184,6 +1184,17 @@ async fn language_support(app: AppHandle, id: String, samples: Vec<String>) -> C
     .map_err(|e| e.to_string())?
 }
 
+/// The shape of the glyph a character has in a style.
+#[tauri::command]
+async fn glyph_outline(app: AppHandle, id: String, character: u32) -> CmdResult<GlyphOutline> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let face = lookup_face(&app.state::<AppState>(), &id).ok_or("Style not found")?;
+        fonts::outline(Path::new(&face.path), face.face_index, character)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// For each (face id, text) pair, the characters of the text the face cannot draw.
 /// A face that is not found gives an empty list: the preview then simply shows no mark.
 #[tauri::command]
@@ -1454,6 +1465,7 @@ pub fn run() {
             face_details,
             language_support,
             missing_characters,
+            glyph_outline,
             google_catalog,
             google_download,
             google_installed,

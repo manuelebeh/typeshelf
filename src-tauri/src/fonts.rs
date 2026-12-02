@@ -1,6 +1,6 @@
 //! Font file parsing (portable: relies on ttf-parser, not on the OS font stack).
 
-use crate::model::{Axis, Face, FaceDetails, FaceMetrics, Instance};
+use crate::model::{Axis, Face, FaceDetails, FaceMetrics, GlyphOutline, Instance, OutlinePoint};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -347,6 +347,74 @@ pub fn missing(path: &Path, index: u32, text: &str) -> Result<Vec<u32>, String> 
     Ok(text.chars().filter(|&c| is_drawn(c) && seen.insert(c) && face.glyph_index(c).is_none()).map(u32::from).collect())
 }
 
+/// Draws an outline as SVG path data and keeps its points and the lines to its control points.
+#[derive(Default)]
+struct PathBuilder {
+    path: String,
+    points: Vec<OutlinePoint>,
+    handles: Vec<[f32; 4]>,
+    at: (f32, f32),
+}
+
+impl PathBuilder {
+    fn point(&mut self, x: f32, y: f32, on: bool) {
+        self.points.push(OutlinePoint { x, y, on });
+    }
+}
+
+impl ttf_parser::OutlineBuilder for PathBuilder {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.path.push_str(&format!("M{x} {y}"));
+        self.point(x, y, true);
+        self.at = (x, y);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.path.push_str(&format!("L{x} {y}"));
+        self.point(x, y, true);
+        self.at = (x, y);
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.path.push_str(&format!("Q{x1} {y1} {x} {y}"));
+        self.handles.push([self.at.0, self.at.1, x1, y1]);
+        self.handles.push([x, y, x1, y1]);
+        self.point(x1, y1, false);
+        self.point(x, y, true);
+        self.at = (x, y);
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.path.push_str(&format!("C{x1} {y1} {x2} {y2} {x} {y}"));
+        self.handles.push([self.at.0, self.at.1, x1, y1]);
+        self.handles.push([x, y, x2, y2]);
+        self.point(x1, y1, false);
+        self.point(x2, y2, false);
+        self.point(x, y, true);
+        self.at = (x, y);
+    }
+    fn close(&mut self) {
+        self.path.push('Z');
+    }
+}
+
+/// The outline of the glyph a character maps to, with its name, width and the measures of the style.
+pub fn outline(path: &Path, index: u32, character: u32) -> Result<GlyphOutline, String> {
+    let data = map(path)?;
+    let face = ttf_parser::Face::parse(&data, index).map_err(|e| e.to_string())?;
+    let c = char::from_u32(character).ok_or("Not a character")?;
+    let glyph = face.glyph_index(c).ok_or("This style has no glyph for this character")?;
+    let mut builder = PathBuilder::default();
+    let bounds = face.outline_glyph(glyph, &mut builder).map(|r| [r.x_min, r.y_min, r.x_max, r.y_max]);
+    Ok(GlyphOutline {
+        glyph_id: glyph.0,
+        name: face.glyph_name(glyph).map(str::to_string),
+        path: builder.path,
+        points: builder.points,
+        handles: builder.handles,
+        advance: face.glyph_hor_advance(glyph).unwrap_or(0),
+        bounds,
+        metrics: vertical_metrics(&face),
+    })
+}
+
 /// Runs `work` on every item over the available cores; results come in the order of the items.
 pub fn parallel_map<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
@@ -517,6 +585,29 @@ mod tests {
         // Latin letters are covered; a private use character is not; spaces and repeats do not count.
         let missing = missing(&path, 0, "Aa  \u{E000}\u{E000} b\u{200B}").unwrap();
         assert_eq!(missing, vec![0xE000]);
+    }
+
+    #[test]
+    fn draws_the_outline_of_a_glyph() {
+        let Some(path) = system_font(&[
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/System/Library/Fonts/Helvetica.ttc",
+            "C:\\Windows\\Fonts\\arial.ttf",
+        ]) else {
+            return;
+        };
+        let o = outline(&path, 0, 'o' as u32).unwrap();
+        // An "o" is two closed contours: the outside and the counter.
+        assert!(o.path.starts_with('M'));
+        assert_eq!(o.path.matches('Z').count(), 2);
+        assert!(o.points.iter().any(|p| p.on) && o.points.iter().any(|p| !p.on));
+        let [x0, y0, x1, y1] = o.bounds.unwrap();
+        assert!(x1 > x0 && y1 > y0 && (x1 as u16) <= o.advance + o.metrics.units_per_em / 4);
+        assert!(o.advance > 0);
+        // A space has a width and no shape; a private use character has no glyph.
+        let space = outline(&path, 0, ' ' as u32).unwrap();
+        assert!(space.path.is_empty() && space.bounds.is_none() && space.advance > 0);
+        assert!(outline(&path, 0, 0xE000).is_err());
     }
 
     #[test]

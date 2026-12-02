@@ -244,6 +244,32 @@ pub struct FaceMetrics {
     pub x_height: i16,
 }
 
+/// A point of an outline, in font units with y going up.
+#[derive(Debug, Serialize)]
+pub struct OutlinePoint {
+    pub x: f32,
+    pub y: f32,
+    /// On the curve, as opposed to a control point.
+    pub on: bool,
+}
+
+/// The shape of one glyph: an SVG path and the points it is made of.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlyphOutline {
+    pub glyph_id: u16,
+    pub name: Option<String>,
+    /// SVG path data in font units; y goes up, so a picture flips it.
+    pub path: String,
+    pub points: Vec<OutlinePoint>,
+    /// Segments from a point on the curve to its control point, as `[x1, y1, x2, y2]`.
+    pub handles: Vec<[f32; 4]>,
+    pub advance: u16,
+    /// `[x min, y min, x max, y max]`, absent for a glyph with no outline (a space).
+    pub bounds: Option<[i16; 4]>,
+    pub metrics: FaceMetrics,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FaceDetails {

@@ -537,6 +537,16 @@ body.resizing { cursor: col-resize; user-select: none; }
 .char-hero { display: flex; gap: 18px; align-items: center; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 12px; }
 .char-big { font-size: 96px; line-height: 1; min-width: 120px; text-align: center; }
 .char-meta { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.char-outline { width: 220px; flex: none; display: flex; align-items: center; justify-content: center; min-height: 120px; }
+.outline-svg { width: 100%; max-height: 240px; overflow: visible; }
+.outline-svg .o-fill { fill: color-mix(in srgb, var(--text) 14%, transparent); stroke: var(--text); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.outline-svg .o-guide { stroke: var(--line-strong); stroke-width: 1; vector-effect: non-scaling-stroke; stroke-dasharray: 3 3; }
+.outline-svg .o-side { stroke-dasharray: none; }
+.outline-svg .o-handle { stroke: var(--accent); stroke-width: 1; vector-effect: non-scaling-stroke; opacity: .6; }
+.outline-svg .o-on { fill: var(--accent); }
+.outline-svg .o-off { fill: var(--bg); stroke: var(--accent); stroke-width: 1.2; vector-effect: non-scaling-stroke; }
+.char-hero.outlined { align-items: flex-start; }
+.char-meta .chip-row { align-items: center; }
 .char-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); gap: 4px; }
 .char { height: 46px; font-size: 22px; padding: 0; border-radius: 7px; border-color: transparent; background: var(--card); content-visibility: auto; contain-intrinsic-size: auto 46px; }
 .char.on { border-color: var(--accent); background: var(--accent-soft); }

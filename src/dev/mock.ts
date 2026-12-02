@@ -543,6 +543,24 @@ const commands: Record<string, (a: any) => unknown> = {
     smartSets.filter((s) => s.id === id).forEach((s) => Object.assign(s, { name, query })),
   delete_smart_set: ({ id }: { id: string }) => void smartSets.splice(smartSets.findIndex((s) => s.id === id), 1),
   face_details: ({ id }: { id: string }) => details(id),
+  // A rounded shape stands for the glyph: a contour and a counter, with points on and off the curve.
+  glyph_outline: ({ character }: { character: number }) => {
+    const k = 0.55;
+    const ring = (r: number) => `M${-r} 0C${-r} ${r * k} ${-r * k} ${r} 0 ${r}C${r * k} ${r} ${r} ${r * k} ${r} 0C${r} ${-r * k} ${r * k} ${-r} 0 ${-r}C${-r * k} ${-r} ${-r} ${-r * k} ${-r} 0Z`;
+    const at = (d: string, dx: number, dy: number) => d.replace(/(-?[\d.]+) (-?[\d.]+)/g, (_, x, y) => `${+x + dx} ${+y + dy}`);
+    const [outer, inner] = [at(ring(300), 330, 300), at(ring(170), 330, 300)];
+    const points = [...[300, 170].flatMap((r) => [[-r, 0], [r, 0], [0, r], [0, -r]].map(([x, y]) => ({ x: x + 330, y: y + 300, on: true })))];
+    return {
+      glyphId: character & 0xff,
+      name: character > 0x7f ? `uni${character.toString(16).toUpperCase().padStart(4, "0")}` : String.fromCharCode(character),
+      path: outer + inner,
+      points,
+      handles: [],
+      advance: 660,
+      bounds: [30, 0, 630, 600],
+      metrics: { unitsPerEm: 1000, ascender: 900, descender: -200, lineGap: 0, capHeight: 700, xHeight: 500 },
+    };
+  },
   // The demo fonts cover Latin: anything else in the text counts as missing.
   missing_characters: ({ requests }: { requests: [string, string][] }) =>
     requests.map(([, text]) => [...new Set([...text].map((c) => c.codePointAt(0)!).filter((c) => c > 0x20 && !(c < 0x7f || (c >= 0xc0 && c < 0x180))))]),
