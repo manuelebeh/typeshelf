@@ -12,6 +12,7 @@ use crate::documents::{Change, DocumentFont};
 use crate::formats;
 use crate::library::manage;
 use crate::model::{every_copy, Face, Scope};
+use crate::subsets;
 use crate::versions::{self, Fit};
 use crate::{activation, current, fonts, google, google_cache, import_blocking, machine, now, system_scan, AppState};
 use serde::{Deserialize, Serialize};
@@ -700,7 +701,7 @@ pub fn font_status(state: &AppState, wanted: &[Wanted]) -> Vec<FontStatus> {
         .map(|Wanted { name, version, .. }| {
             let version = version.as_deref();
             let found = copies(name, &library, &scan.all);
-            let active = |f: &Face| scope_of(state, &f.path) != Scope::None;
+            let active = |f: &Face| subsets::scope_of_face(state, &f.path, f.face_index) != Scope::None;
             let on: Vec<&Face> = found.managed.iter().copied().filter(|f| active(f)).collect();
             let in_use = pick_copy(&found.system, version, |_| true).or_else(|| pick_copy(&on, version, |_| true));
             let best = in_use.or_else(|| pick_copy(&found.managed, version, active));
@@ -745,8 +746,9 @@ pub(crate) fn names_in(path: &str, library: &[Face]) -> BTreeSet<String> {
 /// What to do for one font: the file to turn on, and the files of other versions to turn off.
 struct Choice {
     result: FontResult,
-    /// The file the font comes from.
+    /// The file the font comes from, and which of its faces.
     path: Option<String>,
+    face_index: u32,
     activate: bool,
     others: Vec<(String, Option<String>)>,
 }
@@ -755,7 +757,7 @@ fn choose(state: &AppState, wanted: &Wanted, library: &[Face], scan: &[Face], sy
     let Wanted { name, version, .. } = wanted;
     let version = version.as_deref();
     let found = copies(name, library, scan);
-    let active = |f: &Face| scope_of(state, &f.path) != Scope::None;
+    let active = |f: &Face| subsets::scope_of_face(state, &f.path, f.face_index) != Scope::None;
     // An installed copy is in use whatever Typeshelf does, unless the right one is already on.
     let managed_match =
         pick_copy(&found.managed, version, active).filter(|f| active(f) && versions::fit(version, f.version.as_deref()) == Fit::Exact);
@@ -765,6 +767,7 @@ fn choose(state: &AppState, wanted: &Wanted, library: &[Face], scan: &[Face], sy
         return os_has(name, system_names).then(|| Choice {
             result: FontResult { wanted_version: wanted.version.clone(), ..FontResult::new(name, "system") },
             path: None,
+            face_index: 0,
             activate: false,
             others: Vec::new(),
         });
@@ -804,6 +807,7 @@ fn choose(state: &AppState, wanted: &Wanted, library: &[Face], scan: &[Face], sy
             ..FontResult::new(name, status)
         },
         path: Some(face.path.clone()),
+        face_index: face.face_index,
         activate: status == "activated",
         others,
     })
@@ -820,14 +824,20 @@ fn turn_off_others(
 ) -> Result<Vec<(String, Scope)>, String> {
     let Some(path) = &choice.path else { return Ok(Vec::new()) };
     let mut done = Vec::new();
+    let names = names_in(path, library);
     for (other, _) in &choice.others {
-        let scope = scope_of(state, other);
-        // A collection may also hold styles the new file does not have.
-        if scope == Scope::None || chosen.contains(other) || !names_in(other, library).is_subset(&names_in(path, library)) {
-            continue;
+        // The file, and the styles of it that are on by themselves (collections).
+        let mut files = vec![other.clone()];
+        files.extend(machine(state).extracted_of(other)?.into_iter().map(|(file, _)| file));
+        for file in files {
+            let scope = scope_of(state, &file);
+            // A collection may also hold styles the new file does not have.
+            if scope == Scope::None || chosen.contains(other) || !names_in(&file, library).is_subset(&names) {
+                continue;
+            }
+            activate_path(state, system, &file, Scope::None)?;
+            done.push((file, scope));
         }
-        activate_path(state, system, other, Scope::None)?;
-        done.push((other.clone(), scope));
     }
     Ok(done)
 }
@@ -898,6 +908,13 @@ fn activate_with(state: &AppState, activator: &Activator, fonts: &[Wanted], scop
         }
     }
     let chosen: BTreeSet<String> = choices.iter().filter_map(|c| c.path.clone()).collect();
+    // The styles of each file that are asked for: some of a collection come without the others.
+    let mut asked: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+    for choice in choices.iter().filter(|c| c.result.status != "system") {
+        if let Some(path) = &choice.path {
+            asked.entry(path.clone()).or_default().insert(choice.face_index);
+        }
+    }
 
     // One file may answer several fonts: it is turned on once, with the strongest scope asked.
     let mut done: BTreeMap<String, Result<(), String>> = BTreeMap::new();
@@ -911,12 +928,24 @@ fn activate_with(state: &AppState, activator: &Activator, fonts: &[Wanted], scop
             // What was permanent stays permanent.
             let kept = off.iter().any(|(_, s)| *s == Scope::Persistent);
             let scope = if kept { Scope::Persistent } else { scope };
-            let outcome = match done.get(&path) {
-                Some(outcome) if !kept => outcome.clone(),
-                _ if choice.activate || kept => activate_path(state, activator, &path, scope),
-                _ => Ok(()),
+            let file = match choice.activate || kept {
+                true => subsets::plan(state, &path, &asked[&path]).map(|plan| {
+                    let file = plan.get(&choice.face_index).cloned().unwrap_or_else(|| path.clone());
+                    // Every style is asked for: what was on one by one gives way to the file.
+                    let _ = (file == path).then(|| subsets::turn_off(state, activator, &path, None));
+                    file
+                }),
+                false => Ok(path.clone()),
             };
-            done.insert(path, outcome.clone());
+            let outcome = file.and_then(|file| match done.get(&file) {
+                Some(outcome) if !kept => outcome.clone(),
+                _ if choice.activate || kept => {
+                    let outcome = activate_path(state, activator, &file, scope);
+                    done.insert(file, outcome.clone());
+                    outcome
+                }
+                _ => Ok(()),
+            });
             if outcome.is_err() {
                 for (other, scope) in &off {
                     let _ = activate_path(state, activator, other, *scope);
@@ -1305,6 +1334,36 @@ mod tests {
 
     /// Nothing is registered with the system.
     const NOTHING: Activator = Activator { on: &|_, _| Ok(()), off: &|_, _| Ok(()) };
+
+    #[test]
+    fn a_font_in_a_collection_comes_without_the_rest_of_it() {
+        let state = temp_state();
+        let path = current(&state).fonts_dir().join("Typeshelf.ttc");
+        std::fs::write(&path, crate::subsets::tests::collection(3)).unwrap();
+        let faces: Vec<Face> = (0..3)
+            .map(|i| Face { face_index: i, id: format!("c{i}"), ..face(&path, &format!("TypeshelfCollection-{i}"), "1.0") })
+            .collect();
+        current(&state).lock().add_faces(&faces).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let on = |names: &[&str]| {
+            let wanted: Vec<Wanted> = names.iter().map(|n| Wanted::named(n)).collect();
+            activate_with(&state, &NOTHING, &wanted, Scope::Temporary, false)
+        };
+
+        let results = on(&["TypeshelfCollection-1"]);
+        assert_eq!(results[0].status, "activated");
+        assert_eq!(scope_of(&state, &path), Scope::None, "not the whole file");
+        let scopes = |s: &AppState| [0, 1, 2].map(|i| subsets::scope_of_face(s, &path, i));
+        assert_eq!(scopes(&state), [Scope::None, Scope::Temporary, Scope::None]);
+        // The style is known to be on.
+        assert_eq!(on(&["TypeshelfCollection-1"])[0].status, "active");
+        assert!(font_status(&state, &[Wanted::named("TypeshelfCollection-1")])[0].available);
+
+        // All of them: the file itself replaces the single ones.
+        on(&["TypeshelfCollection-0", "TypeshelfCollection-1", "TypeshelfCollection-2"]);
+        assert_eq!(scope_of(&state, &path), Scope::Temporary);
+        assert!(machine(&state).activation().unwrap().keys().all(|k| *k == path));
+    }
 
     #[test]
     fn picks_the_right_version_then_the_active_copy() {

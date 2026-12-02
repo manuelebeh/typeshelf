@@ -133,14 +133,25 @@ pub fn sync(state: &AppState, os: &activation::Activator) -> CmdResult<bool> {
     };
     let machine = machine(state);
     machine.set_device(&open.id, session.device_id())?;
+    let mut released = Vec::new();
     for path in gone {
+        if session.path_in_use(&path)? {
+            continue;
+        }
+        released.push(path.clone());
         let scope = machine.scope_of(&path)?;
-        if scope == Scope::None || session.path_in_use(&path)? {
+        if scope == Scope::None {
             continue;
         }
         match (os.off)(Path::new(&path), scope) {
             Ok(()) => machine.set_scope(&path, Scope::None)?,
             Err(e) => eprintln!("{e}"),
+        }
+    }
+    drop(machine);
+    for path in released {
+        for e in crate::subsets::release(state, os, &path) {
+            eprintln!("{e}");
         }
     }
     activation::finish_batch();
@@ -319,10 +330,27 @@ pub fn follow_files(state: &AppState, os: &activation::Activator, deep: bool) ->
                 Err(e) => eprintln!("{e}"),
             }
         }
+        // The styles of a collection that are on by themselves go with it.
+        for (file, index) in machine.extracted_of(&old)? {
+            machine.set_extracted(&file, &new, index)?;
+        }
         handled.insert(old);
     }
+    // A collection that is gone takes the styles that were on by themselves with it.
+    let orphans: Vec<(String, String, Scope)> = machine
+        .extracted_all()?
+        .into_iter()
+        .filter(|(_, path, _)| {
+            let path = Path::new(path);
+            !fonts::is_system_path(path) && volume_present(path) && !path.exists()
+        })
+        .map(|(file, path, _)| {
+            let scope = machine.scope_of(&file).unwrap_or(Scope::None);
+            (file, path, scope)
+        })
+        .collect();
     // A font of another library keeps its record: that library follows it when it is opened.
-    let elsewhere: HashSet<String> = if gone.keys().any(|p| !handled.contains(p)) {
+    let elsewhere: HashSet<String> = if gone.keys().any(|p| !handled.contains(p)) || !orphans.is_empty() {
         manage::faces_elsewhere(&state.data_dir, &machine, &open.id)?.iter().flat_map(Face::paths).cloned().collect()
     } else {
         HashSet::new()
@@ -334,6 +362,18 @@ pub fn follow_files(state: &AppState, os: &activation::Activator, deep: bool) ->
         // Whatever the OS still holds is a stale registration: the error does not matter.
         let _ = (os.off)(Path::new(&path), scope);
         machine.set_scope(&path, Scope::None)?;
+        changed = true;
+    }
+    for (file, path, scope) in orphans {
+        if elsewhere.contains(&path) {
+            continue;
+        }
+        if scope != Scope::None {
+            let _ = (os.off)(Path::new(&file), scope);
+        }
+        machine.set_scope(&file, Scope::None)?;
+        machine.forget_extracted(&file)?;
+        let _ = std::fs::remove_file(&file);
         changed = true;
     }
     if changed {
@@ -545,6 +585,30 @@ mod tests {
             calls.borrow_mut().push(p.to_string_lossy().into_owned());
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_deleted_collection_takes_its_single_styles_with_it() {
+        let data = std::env::temp_dir().join(format!("typeshelf-gone-{}", uuid::Uuid::new_v4()));
+        let state = AppState::for_tests(&data);
+        let file = data.join("Fonts").join("Family.ttc");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, crate::subsets::tests::collection(3)).unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let (on, off) = (Calls::default(), Calls::default());
+        let (on_fn, off_fn) = (log(&on), log(&off));
+        let os = activation::Activator { on: &on_fn, off: &off_fn };
+        let one = vec![crate::FaceRef { path: path.clone(), face_index: 1 }];
+        crate::activate_faces(&state, &os, one, Scope::Persistent).unwrap();
+        assert_eq!(on.borrow().len(), 1);
+        assert!(!follow_files(&state, &os, true).unwrap(), "the collection is there");
+
+        std::fs::remove_file(&file).unwrap();
+        assert!(follow_files(&state, &os, true).unwrap());
+        assert_eq!(off.borrow().len(), 1, "the single style is turned off");
+        assert!(machine(&state).activation().unwrap().is_empty() && machine(&state).extracted_all().unwrap().is_empty());
+        assert!(!follow_files(&state, &os, true).unwrap());
+        let _ = std::fs::remove_dir_all(data);
     }
 
     #[test]

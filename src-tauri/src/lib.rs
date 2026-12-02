@@ -12,6 +12,7 @@ mod machine;
 mod model;
 mod plugin_api;
 mod plugin_install;
+mod subsets;
 mod traits;
 mod updates;
 mod versions;
@@ -20,7 +21,7 @@ use library::journal::Op;
 use library::{manage, OpenLibrary};
 use machine::MachineDb;
 use model::{every_copy, Face, FaceDetails, ImportSummary, Library, Scope};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -174,7 +175,7 @@ fn library_blocking(state: &AppState) -> CmdResult<Library> {
             tag_membership: session.tag_membership()?,
             smart_sets: session.smart_sets()?,
             notes: session.notes()?,
-            activation: machine(state).activation()?,
+            activation: subsets::reported(state)?,
             fonts_dir: library.fonts_dir().to_string_lossy().into_owned(),
         }
     };
@@ -404,6 +405,9 @@ fn remove_families(state: State<AppState>, families: Vec<String>) -> CmdResult<V
             }
         }
     }
+    for path in &paths {
+        errors.extend(subsets::release(&state, &activation::Activator::SYSTEM, path));
+    }
     activation::finish_batch();
     session.commit(vec![Op::FaceRemove { ids: faces.iter().map(|f| f.id.clone()).collect() }])?;
     // Files copied into the library go to the Trash once nothing references them.
@@ -446,6 +450,68 @@ async fn trash_copies(app: AppHandle, paths: Vec<String>) -> CmdResult<Vec<Strin
 
 // ---------------------------------------------------------------- activation
 
+/// A style of a font file: what the interface turns on or off.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FaceRef {
+    path: String,
+    face_index: u32,
+}
+
+/// Turns styles on or off. The styles asked for are the only ones of a collection that come on:
+/// see `subsets`.
+#[tauri::command]
+fn set_faces_activation(state: State<AppState>, faces: Vec<FaceRef>, scope: Scope) -> CmdResult<Vec<String>> {
+    activate_faces(&state, &activation::Activator::SYSTEM, faces, scope)
+}
+
+fn activate_faces(state: &AppState, os: &activation::Activator, faces: Vec<FaceRef>, scope: Scope) -> CmdResult<Vec<String>> {
+    let mut by_path: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+    for face in faces {
+        by_path.entry(face.path).or_default().insert(face.face_index);
+    }
+    let mut files: Vec<String> = Vec::new();
+    // Styles of a collection that was on as a whole and that stay on after some were turned off.
+    let mut remaining: Vec<(String, BTreeSet<u32>, Scope)> = Vec::new();
+    for (path, wanted) in &by_path {
+        if fonts::is_system_path(Path::new(path)) {
+            continue;
+        }
+        let whole = machine(state).scope_of(path)?;
+        if scope == Scope::None {
+            // The standalone files of these styles, and the file when it is on.
+            subsets::turn_off(state, os, path, Some(wanted))?;
+            if whole != Scope::None {
+                let left: BTreeSet<u32> = fonts::collection_faces(Path::new(path))
+                    .map(|faces| faces.into_iter().map(|(i, _)| i).filter(|i| !wanted.contains(i)).collect())
+                    .unwrap_or_default();
+                if !left.is_empty() {
+                    remaining.push((path.clone(), left, whole));
+                }
+                files.push(path.clone());
+            }
+        } else if whole != Scope::None {
+            // Already on as a whole.
+            files.push(path.clone());
+        } else {
+            let plan = subsets::plan(state, path, wanted)?;
+            if plan.values().any(|file| file == path) {
+                // Every style comes: the standalone files are not needed any more.
+                subsets::turn_off(state, os, path, None)?;
+            }
+            files.extend(plan.into_values());
+        }
+    }
+    let mut errors = activate_files(state, os, files, scope)?;
+    for (path, left, scope) in remaining {
+        let outcome = subsets::plan(state, &path, &left)
+            .and_then(|plan| plan.into_values().try_for_each(|file| plugin_api::activate_path(state, os, &file, scope)));
+        errors.extend(outcome.err());
+    }
+    activation::finish_batch();
+    Ok(errors)
+}
+
 #[tauri::command]
 fn set_activation(state: State<AppState>, paths: Vec<String>, scope: Scope) -> CmdResult<Vec<String>> {
     activate_files(&state, &activation::Activator::SYSTEM, paths, scope)
@@ -477,24 +543,32 @@ fn activate_files(state: &AppState, os: &activation::Activator, paths: Vec<Strin
             .flat_map(Face::paths)
             .filter(|other| !paths.contains(*other) && !fonts::is_system_path(Path::new(other)))
             .collect();
-        let mut turned_off = Vec::new();
+        let mut turned_off: Vec<(String, Scope)> = Vec::new();
         let mut outcome = Ok(());
         for other in others {
-            let previous = machine(state).scope_of(other)?;
-            if previous == Scope::None || !plugin_api::names_in(other, &library).is_subset(&names) {
-                continue;
+            // The file, and the styles of it that are on by themselves (collections).
+            let mut candidates = vec![other.clone()];
+            candidates.extend(machine(state).extracted_of(other)?.into_iter().map(|(file, _)| file));
+            for file in candidates {
+                let previous = machine(state).scope_of(&file)?;
+                if previous == Scope::None || !plugin_api::names_in(&file, &library).is_subset(&names) {
+                    continue;
+                }
+                outcome = plugin_api::activate_path(state, os, &file, Scope::None);
+                if outcome.is_err() {
+                    break;
+                }
+                turned_off.push((file, previous));
             }
-            outcome = plugin_api::activate_path(state, os, other, Scope::None);
             if outcome.is_err() {
                 break;
             }
-            turned_off.push((other, previous));
         }
         outcome = outcome.and_then(|()| plugin_api::activate_path(state, os, path, scope));
         if let Err(e) = outcome {
             errors.push(e);
             for (other, previous) in turned_off {
-                let _ = plugin_api::activate_path(state, os, other, previous);
+                let _ = plugin_api::activate_path(state, os, &other, previous);
             }
         }
     }
@@ -1049,6 +1123,7 @@ pub fn run() {
             import_paths,
             remove_families,
             set_activation,
+            set_faces_activation,
             use_version,
             remove_version,
             deactivate_all,
@@ -1382,6 +1457,41 @@ mod tests {
         assert!(remove_version_blocking(&state, &os, "1.0", &v1, 0, trash).unwrap().is_empty());
         assert!(!Path::new(&v1).exists() && Path::new(&v2).exists());
         assert!(library.lock().face("1.0").unwrap().unwrap().versions.is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn another_version_replaces_the_styles_of_a_collection_that_were_on_alone() {
+        let root = temp_root("collection-versions");
+        let state = AppState::for_tests(&root);
+        let library = current(&state);
+        let os = activation::Activator { on: &|_, _| Ok(()), off: &|_, _| Ok(()) };
+        let ps = "TypeshelfSwap-Regular";
+        let (v1, v2) = (library.fonts_dir().join("v1.ttc"), library.fonts_dir().join("v2.ttf"));
+        let other = subsets::tests::named_font("TypeshelfSwap-Other");
+        fs::write(&v1, subsets::tests::join(&[other, subsets::tests::named_font(ps)])).unwrap();
+        fs::write(&v2, subsets::tests::named_font(ps)).unwrap();
+        let face = |path: &Path, index: u32, version: &str| -> Face {
+            serde_json::from_value(serde_json::json!({
+                "id": version, "path": path, "faceIndex": index, "psName": ps, "family": "Typeshelf Swap",
+                "style": "Regular", "fullName": "Typeshelf Swap", "weight": 400, "width": 5, "italic": false, "mono": false,
+                "classification": "sans", "version": version, "designer": null, "manufacturer": null, "license": null,
+                "copyright": null, "glyphCount": 1, "variable": false, "features": [], "starred": false, "addedAt": 0,
+                "available": true, "importedOn": null
+            }))
+            .unwrap()
+        };
+        library.lock().add_faces(&[face(&v1, 1, "1.0")]).unwrap();
+        library.lock().add_faces(&[face(&v2, 0, "2.0")]).unwrap();
+        let (v1, v2) = (v1.to_string_lossy().into_owned(), v2.to_string_lossy().into_owned());
+
+        // Style 1 of the collection is on by itself, then version 2 is turned on.
+        let faces = |path: &str, index| vec![FaceRef { path: path.to_string(), face_index: index }];
+        assert!(activate_faces(&state, &os, faces(&v1, 1), Scope::Persistent).unwrap().is_empty());
+        assert_eq!(subsets::scope_of_face(&state, &v1, 1), Scope::Persistent);
+        assert!(activate_faces(&state, &os, faces(&v2, 0), Scope::Persistent).unwrap().is_empty());
+        assert_eq!(subsets::scope_of_face(&state, &v1, 1), Scope::None, "the style of the other version is off");
+        assert_eq!(machine(&state).scope_of(&v2).unwrap(), Scope::Persistent);
         let _ = fs::remove_dir_all(root);
     }
 
