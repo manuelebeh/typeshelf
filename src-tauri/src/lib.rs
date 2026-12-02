@@ -1086,7 +1086,9 @@ async fn missing_characters(app: AppHandle, requests: Vec<(String, String)>) -> 
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let jobs: Vec<_> = requests.into_iter().map(|(id, text)| (lookup_face(&state, &id), text)).collect();
-        Ok(fonts::parallel_map(&jobs, |(face, text)| face.as_ref().and_then(|f| fonts::missing(Path::new(&f.path), f.face_index, text).ok()).unwrap_or_default()))
+        Ok(fonts::parallel_map(&jobs, |(face, text)| {
+            face.as_ref().and_then(|f| fonts::missing(Path::new(&f.path), f.face_index, text).ok()).unwrap_or_default()
+        }))
     })
     .await
     .map_err(|e| e.to_string())?

@@ -507,7 +507,11 @@ mod tests {
 
     #[test]
     fn lists_the_characters_a_face_cannot_draw() {
-        let Some(path) = system_font(&["/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/Helvetica.ttc", "C:\\Windows\\Fonts\\arial.ttf"]) else {
+        let Some(path) = system_font(&[
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/System/Library/Fonts/Helvetica.ttc",
+            "C:\\Windows\\Fonts\\arial.ttf",
+        ]) else {
             return;
         };
         // Latin letters are covered; a private use character is not; spaces and repeats do not count.
