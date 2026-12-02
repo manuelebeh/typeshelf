@@ -338,6 +338,15 @@ pub fn supports(path: &Path, index: u32, samples: &[String]) -> Result<Vec<bool>
     Ok(samples.iter().map(|text| text.chars().filter(|c| c.is_alphanumeric()).all(|c| face.glyph_index(c).is_some())).collect())
 }
 
+/// The characters of `text` the face has no glyph for, in order of appearance and without repeats.
+/// Spaces, control and invisible formatting characters are not counted: no font draws them.
+pub fn missing(path: &Path, index: u32, text: &str) -> Result<Vec<u32>, String> {
+    let data = map(path)?;
+    let face = ttf_parser::Face::parse(&data, index).map_err(|e| e.to_string())?;
+    let mut seen = HashSet::new();
+    Ok(text.chars().filter(|&c| is_drawn(c) && seen.insert(c) && face.glyph_index(c).is_none()).map(u32::from).collect())
+}
+
 /// Runs `work` on every item over the available cores; results come in the order of the items.
 pub fn parallel_map<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
@@ -430,6 +439,11 @@ pub fn unique_faces(faces: &[Face]) -> Vec<Face> {
     faces.iter().filter(|f| seen.insert(f.ps_name.as_str())).cloned().collect()
 }
 
+/// Whether a character has a shape of its own, as opposed to spacing, controls and joiners.
+fn is_drawn(c: char) -> bool {
+    !c.is_whitespace() && is_visible(c as u32) && !matches!(c as u32, 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x2064 | 0xFE00..=0xFE0F)
+}
+
 fn is_visible(cp: u32) -> bool {
     !(cp < 0x20 || (0x7F..0xA0).contains(&cp) || (0xD800..0xE000).contains(&cp) || cp == 0xFEFF)
 }
@@ -489,6 +503,20 @@ mod tests {
 
     fn system_font(candidates: &[&str]) -> Option<PathBuf> {
         candidates.iter().map(PathBuf::from).find(|p| p.exists())
+    }
+
+    #[test]
+    fn lists_the_characters_a_face_cannot_draw() {
+        let Some(path) = system_font(&[
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/System/Library/Fonts/Helvetica.ttc",
+            "C:\\Windows\\Fonts\\arial.ttf",
+        ]) else {
+            return;
+        };
+        // Latin letters are covered; a private use character is not; spaces and repeats do not count.
+        let missing = missing(&path, 0, "Aa  \u{E000}\u{E000} b\u{200B}").unwrap();
+        assert_eq!(missing, vec![0xE000]);
     }
 
     #[test]

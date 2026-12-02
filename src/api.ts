@@ -463,6 +463,8 @@ export const api = {
   bridgeDrop: (psName: string) => invoke<{ client: string; id: number } | null>("bridge_drop", { psName }),
   bridgeRequestSelection: (client: string) => invoke<number>("bridge_request_selection", { client }),
   languageSupport: (id: string, samples: string[]) => invoke<boolean[]>("language_support", { id, samples }),
+  /** For each (face id, text), the characters of the text the face has no glyph for. */
+  missingCharacters: (requests: [string, string][]) => invoke<number[][]>("missing_characters", { requests }),
   updateCheck: () => invoke<UpdateInfo | null>("update_check"),
   /** Downloads and installs the update found by the last check, then restarts the app. */
   updateInstall: (onProgress: (progress: UpdateProgress) => void) => {

@@ -410,6 +410,16 @@ body.resizing { cursor: col-resize; user-select: none; }
   -webkit-line-clamp: 3;
 }
 .preview.more { mask-image: linear-gradient(#000 70%, transparent); }
+/* A character the font has no glyph for: the browser draws it from another font, so say so. */
+.preview .missing,
+.t-preview .missing,
+.specimen .missing,
+.style-preview .missing,
+.waterfall .missing {
+  color: var(--muted);
+  text-decoration: underline dotted var(--muted);
+  text-underline-offset: 4px;
+}
 .pill {
   white-space: nowrap;
   font-size: 9.5px;

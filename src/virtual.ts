@@ -36,6 +36,8 @@ export class VirtualList {
   private end = 0;
   private frame = 0;
   private rest = 0;
+  /** Called each time rows were put in the page. */
+  onDraw: (() => void) | null = null;
 
   /** `onRest` is called each time a scroll ends. */
   constructor(
@@ -124,6 +126,11 @@ export class VirtualList {
 
   /** Draws the rows around a scroll position, then again if the rows turn out another height. */
   private draw(scroll: number) {
+    this.drawRows(scroll);
+    this.onDraw?.();
+  }
+
+  private drawRows(scroll: number) {
     const source = this.source!;
     const [before, win, after] = [this.part("before"), this.part("window"), this.part("after")];
     const top = Math.max(0, scroll - this.origin());

@@ -531,6 +531,7 @@ export const fr: Record<string, string> = {
   "Open a design app with the Typeshelf plugin": "Ouvrez une application de création dotée du plugin Typeshelf",
   "Preview from {app}": "Aperçu depuis {app}",
   "Current": "Actuelle",
+  "This style has no glyph for this character": "Ce style n'a pas de glyphe pour ce caractère",
   "Approximate: {what}": "Approché : {what}",
   "warped text": "texte déformé",
   "layer effects": "effets de calque",

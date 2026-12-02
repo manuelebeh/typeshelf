@@ -533,6 +533,9 @@ const commands: Record<string, (a: any) => unknown> = {
     smartSets.filter((s) => s.id === id).forEach((s) => Object.assign(s, { name, query })),
   delete_smart_set: ({ id }: { id: string }) => void smartSets.splice(smartSets.findIndex((s) => s.id === id), 1),
   face_details: ({ id }: { id: string }) => details(id),
+  // The demo fonts cover Latin: anything else in the text counts as missing.
+  missing_characters: ({ requests }: { requests: [string, string][] }) =>
+    requests.map(([, text]) => [...new Set([...text].map((c) => c.codePointAt(0)!).filter((c) => c > 0x20 && !(c < 0x7f || (c >= 0xc0 && c < 0x180))))]),
   // Demo heuristic: Latin-script samples are supported, other scripts are not.
   language_support: ({ samples }: { samples: string[] }) =>
     samples.map((t) => [...t].every((c) => !/\p{L}/u.test(c) || /\p{Script=Latin}/u.test(c))),
