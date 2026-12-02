@@ -52,6 +52,7 @@ import {
   type Range,
   type SetFilter,
 } from "./filters";
+import { ALL_COLUMNS, COLUMNS, DEFAULT_COLUMNS, gridTemplate, moveColumn, parseColumns, tableMinWidth, type ColumnId } from "./columns";
 import { closestFace, oneLine, designCSS, designLines, frameMode, frameModes, MAX_LINES, type FrameMode } from "./design";
 import { hydrateIcons, icon } from "./icons";
 import { dateLocale, N_, setLanguage, t, tn, translateStatic, type Language } from "./i18n";
@@ -341,6 +342,12 @@ const settings = {
     store("theme", v);
   },
   /** The order of the filter groups and the ones pinned in view. */
+  get listColumns(): ColumnId[] {
+    return parseColumns(stored("listColumns", ""));
+  },
+  set listColumns(v: ColumnId[]) {
+    store("listColumns", JSON.stringify(v));
+  },
   get filterLayout(): FilterLayout {
     return parseLayout(stored("filterLayout", ""));
   },
@@ -2200,12 +2207,32 @@ let listItems: ListItem[] = [];
 const CARD_MIN_WIDTH = 290;
 const CARD_GAP = 14;
 
+/** Shows or hides a column of the table, or puts one in another place. */
+function setColumns(columns: ColumnId[]) {
+  settings.listColumns = columns;
+  renderList();
+}
+
+function columnsMenu(at: HTMLElement | { x: number; y: number }) {
+  const defs = columnDefs();
+  const shown = settings.listColumns;
+  const items: (MenuItem | "-")[] = [{ label: t("Columns"), header: true }, ...ALL_COLUMNS.map((id) => ({
+    label: `${shown.includes(id) ? "✓ " : "   "}${id === "star" ? t("Favorites") : defs[id].label}`,
+    action: () => setColumns(shown.includes(id) ? shown.filter((c) => c !== id) : [...shown, id]),
+  })), "-", { label: t("Restore the default columns"), action: () => setColumns(DEFAULT_COLUMNS) }];
+  if (at instanceof HTMLElement) menuBelow(at, items);
+  else showMenu(at.x, at.y, items);
+}
+
 function showFamilies(families: Family[]) {
   const rows = settings.view === "rows";
   listItems = rows
     ? families.flatMap((fam) => (state.expanded.has(fam.key) ? [{ fam }, ...fam.faces.map((face) => ({ fam, face }))] : [{ fam }]))
     : families.map((fam) => ({ fam }));
   const items = listItems;
+  const list = $("#family-list");
+  list.style.setProperty("--cols", gridTemplate(settings.listColumns));
+  list.style.setProperty("--table-min", `${tableMinWidth(settings.listColumns)}px`);
   const html = ({ fam, face }: ListItem) => (!rows ? renderCard(fam) : face ? renderFaceRow(fam, face) : renderRow(fam));
   familyList.show({
     count: items.length,
@@ -2687,20 +2714,62 @@ function renderCard(fam: Family): string {
   </div>`;
 }
 
+interface ColumnDef {
+  label: string;
+  /** Marks of the cell, for a family and for one of its styles (markup, already escaped). */
+  family: (fam: Family) => string;
+  face: (face: Face) => string;
+  sort?: Sort;
+}
+
+const columnDefs = (): Record<ColumnId, ColumnDef> => {
+  const text = (value: string | null | undefined) => esc(value || "-");
+  const weights = (fam: Family) => {
+    const all = fam.faces.map((f) => f.weight);
+    const [low, high] = [Math.min(...all), Math.max(...all)];
+    return low === high ? String(low) : `${low}–${high}`;
+  };
+  return {
+    star: { label: "★", family: starButton, face: () => "" },
+    format: { label: t("Format"), family: (fam) => formatOf(fam.rep.path), face: (f) => formatOf(f.path) },
+    added: { label: t("Added"), family: (fam) => dateOf(fam.addedAt), face: (f) => dateOf(f.addedAt), sort: "recent" },
+    styles: { label: t("Styles"), family: (fam) => String(fam.faces.length), face: () => "", sort: "styles" },
+    class: { label: t("Class"), family: (fam) => text(classLabels()[fam.classification]), face: (f) => text(classLabels()[f.classification]) },
+    weight: { label: t("Weight"), family: weights, face: (f) => String(f.weight) },
+    designer: { label: t("Designer"), family: (fam) => text(fam.rep.designer), face: (f) => text(f.designer) },
+    foundry: { label: t("Foundry"), family: (fam) => text(fam.rep.manufacturer), face: (f) => text(f.manufacturer) },
+    version: { label: t("Version"), family: (fam) => text(fam.rep.version), face: (f) => text(f.version) },
+    glyphs: { label: t("Glyphs"), family: (fam) => String(fam.rep.glyphCount), face: (f) => String(f.glyphCount) },
+    variable: { label: t("Variable"), family: (fam) => (fam.variable ? t("Variable") : ""), face: (f) => (f.variable ? t("Variable") : "") },
+    tags: { label: t("Tags"), family: (fam) => chips(fam), face: () => "" },
+    used: { label: t("Last used"), family: (fam) => esc(usedLabel(fam)), face: () => "", sort: "used" },
+  };
+};
+
+/** The cell of a column: centred, free-form markup (tags), or muted text. */
+const cell = (id: ColumnId, html: string) => `<span class="${COLUMNS[id].center ? "t-center" : id === "tags" ? "t-cell" : "muted"}">${html}</span>`;
+
 function tableHead(): string {
   const arrow = (sort: Sort, desc?: Sort) => (state.sort === sort ? " ↑" : desc && state.sort === desc ? " ↓" : "");
+  const defs = columnDefs();
+  const columns = settings.listColumns
+    .map((id) => {
+      const { label, sort } = defs[id];
+      const inner = sort ? `<button type="button" data-sort="${sort}">${esc(label)}${arrow(sort)}</button>` : esc(label);
+      return `<span class="t-col${COLUMNS[id].center ? " t-center" : ""}" data-col="${id}" draggable="true" title="${esc(t("Drag to move the column"))}">${inner}</span>`;
+    })
+    .join("");
   return `<div class="t-head">
     <span></span><span></span>
     <span>${t("Preview")}</span>
     <button type="button" data-sort="name">${t("Name")}${arrow("name", "name-desc")}</button>
-    <span class="t-center">★</span>
-    <span>${t("Format")}</span>
-    <button type="button" data-sort="recent">${t("Added")}${arrow("recent")}</button>
-    <span></span>
+    ${columns}
+    <span class="t-center"><button type="button" class="t-columns" data-action="columns" title="${esc(t("Choose the columns"))}" aria-label="${esc(t("Choose the columns"))}">${icon("more", 14)}</button></span>
   </div>`;
 }
 
 function renderRow(fam: Family): string {
+  const defs = columnDefs();
   const act = activation(fam);
   const open = state.expanded.has(fam.key);
   const many = fam.faces.length > 1;
@@ -2709,21 +2778,18 @@ function renderRow(fam: Family): string {
       <span class="dot ${act}" title="${esc(activationLabels()[act])}"></span>
       <span class="t-preview" ${previewAttrs(cardFace(fam))}>${markMissing(previewTextOf(fam.name), cardFace(fam))}</span>
       <span class="t-name">${esc(fam.name)}${many ? ` <span class="muted">(${fam.faces.length})</span>` : ""} ${currentPill(fam)} ${chips(fam)}${state.sidebar === "used" && fam.used ? ` <span class="muted small">${esc(usedLabel(fam))}</span>` : ""}</span>
-      <span class="t-center">${starButton(fam)}</span>
-      <span class="muted">${formatOf(fam.rep.path)}</span>
-      <span class="muted">${dateOf(fam.addedAt)}</span>
+      ${settings.listColumns.map((id) => cell(id, defs[id].family(fam))).join("")}
       <span class="t-center">${statusControl(fam, act)}</span>
     </div>`;
 }
 
 function renderFaceRow(fam: Family, f: Face): string {
+  const defs = columnDefs();
   return `<div class="t-row t-face" data-family="${esc(fam.key)}" data-face="${esc(f.id)}">
         <span></span><span></span>
         <span class="t-preview" ${previewAttrs(f)}>${markMissing(previewTextOf(f.fullName), f)}</span>
         <span class="t-name">${esc(f.style)} <span class="muted">· ${f.weight}${f.italic ? ` · ${t("italic")}` : ""}</span></span>
-        <span></span>
-        <span class="muted">${formatOf(f.path)}</span>
-        <span class="muted">${dateOf(f.addedAt)}</span>
+        ${settings.listColumns.map((id) => cell(id, defs[id].face(f))).join("")}
         <span></span>
       </div>`;
 }
@@ -4295,6 +4361,8 @@ function wire() {
       if (action === "gf-show") return showInLibrary(name);
       return selectFamily(`g:${name}`);
     }
+    const columnsButton = target.closest<HTMLElement>("[data-action='columns']");
+    if (columnsButton) return columnsMenu(columnsButton);
     const sort = target.closest<HTMLElement>("[data-sort]");
     if (sort) {
       const key = sort.dataset.sort as Sort;
@@ -4402,6 +4470,38 @@ function wire() {
     const face = fam.faces.find((f) => f.id === faceId);
     applyItems(fam, face).then((apply) => showMenu(e.clientX, e.clientY, [...apply, "-", ...familyMenu([fam])]));
   });
+  list.addEventListener("contextmenu", (e) => {
+    if (!(e.target as HTMLElement).closest(".t-head")) return;
+    e.preventDefault();
+    columnsMenu({ x: e.clientX, y: e.clientY });
+  });
+  // The columns of the table are moved by dragging their title.
+  let draggedColumn: ColumnId | null = null;
+  const columnAt = (e: DragEvent) => (e.target as HTMLElement).closest<HTMLElement>(".t-head [data-col]");
+  list.addEventListener("dragstart", (e) => {
+    const col = columnAt(e);
+    if (!col || !e.dataTransfer) return;
+    draggedColumn = col.dataset.col as ColumnId;
+    e.dataTransfer.setData("text/plain", draggedColumn);
+    e.dataTransfer.effectAllowed = "move";
+    e.stopPropagation();
+  }, true);
+  list.addEventListener("dragover", (e) => {
+    if (draggedColumn && columnAt(e)) e.preventDefault();
+  });
+  list.addEventListener("drop", (e) => {
+    const target = columnAt(e);
+    if (!draggedColumn || !target) return;
+    e.preventDefault();
+    const over = target.dataset.col as ColumnId;
+    const columns = settings.listColumns;
+    // Dropped on a column further right, it goes after it; further left, before it.
+    const after = columns.indexOf(draggedColumn) < columns.indexOf(over);
+    const next = columns[columns.indexOf(over) + 1] ?? null;
+    if (over !== draggedColumn) setColumns(moveColumn(columns, draggedColumn, after ? next : over));
+    draggedColumn = null;
+  });
+  list.addEventListener("dragend", () => (draggedColumn = null));
   list.addEventListener("dragstart", (e) => {
     const row = (e.target as HTMLElement).closest<HTMLElement>("[data-family]");
     if (row && e.dataTransfer) {
