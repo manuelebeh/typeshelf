@@ -194,11 +194,21 @@ fn info_of(clear: &[u8]) -> Info {
     }
 }
 
+/// The `/WeightVector [a b c d]` of a Multiple Master font, empty for any other.
+fn weight_vector(clear: &[u8]) -> Vec<f64> {
+    let text = String::from_utf8_lossy(clear);
+    let Some(rest) = after(&text, "/WeightVector").and_then(|r| r.strip_prefix('[')) else { return Vec::new() };
+    let Some(end) = rest.find(']') else { return Vec::new() };
+    rest[..end].split_whitespace().filter_map(|n| n.parse().ok()).collect()
+}
+
 /// The glyphs of a font: the subroutines and the charstrings, decrypted.
 struct Font {
     subrs: Vec<Vec<u8>>,
     glyphs: Vec<(String, Vec<u8>)>,
     index: HashMap<String, usize>,
+    /// The `/WeightVector` of a Multiple Master font: how much each master counts in the instance.
+    weights: Vec<f64>,
 }
 
 fn private_of(encrypted: &[u8]) -> Option<Font> {
@@ -262,7 +272,7 @@ fn private_of(encrypted: &[u8]) -> Option<Font> {
         return None;
     }
     let index = glyphs.iter().enumerate().map(|(i, (n, _))| (n.clone(), i)).collect();
-    Some(Font { subrs, glyphs, index })
+    Some(Font { subrs, glyphs, index, weights: Vec::new() })
 }
 
 // ------------------------------------------------------------------ Type 1 charstrings
@@ -535,6 +545,29 @@ impl<'a> Interpreter<'a> {
             1 => self.flex = Some(Vec::new()),
             2 => {}
             3 => self.ps.push(args.first().copied().unwrap_or(3.0)),
+            // Multiple Master: `n` base values followed by `n × (masters − 1)` deltas, blended by the weights.
+            14..=18 => {
+                let n = match number {
+                    14 => 1,
+                    15 => 2,
+                    16 => 3,
+                    17 => 4,
+                    _ => 6,
+                };
+                let values: Vec<f64> = args.iter().rev().copied().collect();
+                let masters = self.font.weights.len();
+                if masters < 2 || values.len() != n * masters {
+                    return Err("blend".to_string());
+                }
+                let blended: Vec<f64> = (0..n)
+                    .map(|i| {
+                        let deltas = &values[n + i * (masters - 1)..n + (i + 1) * (masters - 1)];
+                        values[i] + deltas.iter().zip(&self.font.weights[1..]).map(|(d, w)| d * w).sum::<f64>()
+                    })
+                    .collect();
+                // The `pop`s that follow take them back in order.
+                self.ps.extend(blended.into_iter().rev());
+            }
             _ => self.ps.extend(args),
         }
         Ok(())
@@ -1291,7 +1324,8 @@ fn opentype(info: &Info, glyphs: &[(String, Outline)]) -> Result<Vec<u8>, String
 pub fn convert(path: &Path, into: &Path) -> Option<PathBuf> {
     let parts = split(path)?;
     let info = info_of(&parts.clear);
-    let font = private_of(&parts.encrypted)?;
+    let mut font = private_of(&parts.encrypted)?;
+    font.weights = weight_vector(&parts.clear);
     let glyphs: Vec<(String, Outline)> = font
         .glyphs
         .iter()
@@ -1671,6 +1705,20 @@ pub(crate) mod tests {
         fs::write(dir.join("notes.pfb"), b"just text").unwrap();
         assert!(convert(&dir.join("notes.pfb"), &dir.join("converted")).is_none());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multiple_master_values_are_blended_by_the_weight_vector() {
+        let code =
+            charstring(&[N(0), N(500), Op(13), N(0), N(0), Op(21), N(100), N(40), N(2), N(14), Op2(16), Op2(17), N(0), Op(5), Op(14)]);
+        let font = Font {
+            subrs: Vec::new(),
+            glyphs: vec![("A".to_string(), code.clone())],
+            index: HashMap::from([("A".to_string(), 0)]),
+            weights: vec![0.5, 0.5],
+        };
+        let outline = outline(&font, &code).unwrap();
+        assert!(outline.segs.iter().any(|s| matches!(s, Seg::Line(x, _) if (*x - 120.0).abs() < 1e-9)), "{:?}", outline.segs);
     }
 
     #[test]
