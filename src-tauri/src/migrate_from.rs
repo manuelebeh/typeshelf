@@ -25,6 +25,42 @@ const MANAGERS: &[Manager] = &[
     },
 ];
 
+/// RightFont keeps one folder per library, `~/RightFont/Libraries/<name>.rightfontlibrary`, with the
+/// font files in its `fonts` folder (a folder per family) and JSON metadata next to it. Its Google
+/// Fonts library is a copy of the catalogue Typeshelf already browses: it is left out.
+const RIGHTFONT_LIBRARIES: &str = "RightFont/Libraries";
+
+fn rightfont_libraries(home: &Path) -> Vec<Source> {
+    let Ok(entries) = std::fs::read_dir(home.join(RIGHTFONT_LIBRARIES)) else { return Vec::new() };
+    let mut libraries: Vec<PathBuf> =
+        entries.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "rightfontlibrary")).collect();
+    libraries.sort();
+    let mut found = Vec::new();
+    for library in libraries {
+        let name = std::fs::read_to_string(library.join("manifest.rightfontmetadata"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|json| json.get("name")?.as_str().map(str::to_string))
+            .or_else(|| library.file_stem().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        let fonts_dir = library.join("fonts");
+        if name == "Google Fonts" || !fonts_dir.is_dir() {
+            continue;
+        }
+        let (fonts, more) = count_fonts(&fonts_dir);
+        if fonts > 0 {
+            found.push(Source {
+                id: "rightfont".into(),
+                name: format!("RightFont: {name}"),
+                path: fonts_dir.to_string_lossy().into_owned(),
+                fonts,
+                more,
+            });
+        }
+    }
+    found
+}
+
 /// Files counted as fonts (the ones the import reads, Type 1 and classic Mac ones included).
 const FONT_EXTENSIONS: &[&str] = &["ttf", "otf", "ttc", "otc", "pfb", "pfa", "dfont", "suit"];
 /// Counting stops here: a store can hold hundreds of thousands of files.
@@ -80,6 +116,7 @@ pub fn find(home: &Path) -> Vec<Source> {
             }
         }
     }
+    found.extend(rightfont_libraries(home));
     found
 }
 
@@ -117,6 +154,42 @@ mod tests {
         assert_eq!(found[0].fonts, 2);
         assert!(!found[0].more);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn finds_the_rightfont_libraries_that_hold_fonts() {
+        let home = std::env::temp_dir().join(format!("typeshelf-rightfont-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let libraries = home.join("RightFont/Libraries");
+        let manifest = |library: &str, name: &str| {
+            let path = libraries.join(format!("{library}.rightfontlibrary/manifest.rightfontmetadata"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, format!("{{ \"kind\" : \"RFLibrary\", \"name\" : \"{name}\" }}")).unwrap();
+        };
+        manifest("Icon Fonts", "Icon Fonts");
+        touch(&libraries.join("Icon Fonts.rightfontlibrary/fonts/FontAwesome/FontAwesome.ttf"));
+        touch(&libraries.join("Icon Fonts.rightfontlibrary/fonts/Ionicons/Ionicons.ttf"));
+        touch(&libraries.join("Icon Fonts.rightfontlibrary/metadata/fonts/Ionicons.rightfontmetadata"));
+        // The Google Fonts library is Typeshelf's own catalogue; an empty library is not offered.
+        manifest("Google Fonts", "Google Fonts");
+        touch(&libraries.join("Google Fonts.rightfontlibrary/fonts/Roboto/Roboto.ttf"));
+        manifest("Font Library", "Font Library");
+        std::fs::create_dir_all(libraries.join("Font Library.rightfontlibrary/fonts")).unwrap();
+        let found = find(&home);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].id.as_str(), found[0].name.as_str(), found[0].fonts), ("rightfont", "RightFont: Icon Fonts", 2));
+        assert!(found[0].path.ends_with("Icon Fonts.rightfontlibrary/fonts"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The real RightFont folder of this machine, when there is one.
+    #[test]
+    #[ignore = "reads the home folder of the machine"]
+    fn lists_this_machines_rightfont_libraries() {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        for source in find(&home) {
+            println!("{} | {} | {} files", source.name, source.path, source.fonts);
+        }
     }
 
     #[test]
