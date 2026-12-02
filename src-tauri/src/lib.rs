@@ -38,6 +38,8 @@ struct AppState {
     system: RwLock<Option<Arc<SystemScan>>>,
     /// Libraries the OS asked to open, until the interface takes them.
     pending_open: Mutex<Vec<String>>,
+    /// Fonts and folders the OS handed over (dropped on the Dock icon, "Open with"), until the interface imports them.
+    pending_import: Mutex<Vec<String>>,
     /// The fonts of the documents the plugins reported.
     documents: Mutex<documents::Documents>,
 }
@@ -135,6 +137,7 @@ impl AppState {
             library: RwLock::new(Arc::new(library)),
             system: RwLock::new(None),
             pending_open: Mutex::default(),
+            pending_import: Mutex::default(),
             documents: Mutex::default(),
         })
     }
@@ -242,10 +245,10 @@ fn mark_available(faces: &mut [Face]) {
 }
 
 #[tauri::command]
-async fn import_paths(app: AppHandle, paths: Vec<String>, copy: bool) -> CmdResult<ImportSummary> {
+async fn import_paths(app: AppHandle, paths: Vec<String>, copy: bool, collections: Option<bool>) -> CmdResult<ImportSummary> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        import_blocking(&state, paths, copy)
+        import_with(&state, paths, copy, formats::preferred(), collections.unwrap_or(false))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -256,6 +259,17 @@ fn import_blocking(state: &AppState, paths: Vec<String>, copy: bool) -> CmdResul
 }
 
 fn import_preferring(state: &AppState, paths: Vec<String>, copy: bool, preference: formats::Preference) -> CmdResult<ImportSummary> {
+    import_with(state, paths, copy, preference, false)
+}
+
+/// With `folders`, each folder imported becomes a collection, nested like the folders in it.
+fn import_with(
+    state: &AppState,
+    paths: Vec<String>,
+    copy: bool,
+    preference: formats::Preference,
+    folders: bool,
+) -> CmdResult<ImportSummary> {
     let library = current(state);
     let mut known = {
         let session = library.lock();
@@ -273,7 +287,12 @@ fn import_preferring(state: &AppState, paths: Vec<String>, copy: bool, preferenc
     let inputs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
 
     // Parsed in parallel; what is kept and copied is still decided file after file.
-    let mut files = fonts::font_files(&inputs);
+    let found = fonts::find_files(&inputs, folders);
+    summary.unsupported = found.unsupported.iter().map(|f| file_name(f)).collect();
+    let folder_of = found.folders;
+    // The fonts of each folder, to put in its collection afterwards.
+    let mut placed: Vec<(Vec<String>, Vec<String>)> = Vec::new();
+    let mut files = found.fonts;
     // Copies in the preferred format go first: of two files of one version, the first is kept.
     files.sort_by_key(|f| std::cmp::Reverse(formats::rank(f, preference)));
     let scans = fonts::parallel_map(&files, |file| fonts::scan(file, added_at));
@@ -293,6 +312,9 @@ fn import_preferring(state: &AppState, paths: Vec<String>, copy: bool, preferenc
         if web {
             summary.blocked.push(file_name(&file));
             continue;
+        }
+        if let Some(folder) = folder_of.get(&file) {
+            placed.push((folder.clone(), scanned.iter().map(|f| f.ps_name.clone()).collect()));
         }
         let mut fresh: Vec<_> = scanned
             .iter()
@@ -354,7 +376,48 @@ fn import_preferring(state: &AppState, paths: Vec<String>, copy: bool, preferenc
     }
     let added = library.lock().add_faces(&pending)?;
     (summary.imported, summary.versions) = (added.fonts, added.versions);
+    if !placed.is_empty() {
+        summary.collections = collect_by_folder(&mut library.lock(), &placed, added_at)?;
+    }
     Ok(summary)
+}
+
+/// Puts the fonts of each folder in a collection of the folder's name, inside the one of its parent
+/// folder. A collection of the same name at the same place is used again. Returns how many were made.
+fn collect_by_folder(session: &mut library::Session, placed: &[(Vec<String>, Vec<String>)], at: i64) -> CmdResult<usize> {
+    let ids: HashMap<String, String> = session.faces()?.into_iter().map(|f| (f.ps_name, f.id)).collect();
+    let mut collections = session.collections()?;
+    let mut ops = Vec::new();
+    let mut members: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut made = 0;
+    for (path, names) in placed {
+        let mut parent: Option<String> = None;
+        for name in path {
+            let existing = collections.iter().find(|c| c.parent == parent && c.name == *name).map(|c| c.id.clone());
+            let id = existing.unwrap_or_else(|| {
+                let id = uuid::Uuid::new_v4().to_string();
+                ops.push(Op::CollectionCreate { id: id.clone(), name: name.clone(), created_at: at });
+                if parent.is_some() {
+                    ops.push(Op::CollectionMove { id: id.clone(), parent: parent.clone() });
+                }
+                collections.push(model::Collection { id: id.clone(), name: name.clone(), created_at: at, parent: parent.clone() });
+                made += 1;
+                id
+            });
+            parent = Some(id);
+        }
+        if let Some(id) = parent {
+            members.entry(id).or_default().extend(names.iter().filter_map(|n| ids.get(n).cloned()));
+        }
+    }
+    ops.extend(
+        members
+            .into_iter()
+            .filter(|(_, faces)| !faces.is_empty())
+            .map(|(id, faces)| Op::CollectionAdd { id, faces: faces.into_iter().collect() }),
+    );
+    session.commit(ops)?;
+    Ok(made)
 }
 
 /// Whether importing `file` into the library at `root` copies it there. A shared library
@@ -1099,17 +1162,38 @@ async fn plugin_uninstall(app: AppHandle, id: String) -> CmdResult<plugin_instal
 
 // ---------------------------------------------------------------- entry point
 
-/// Keeps the libraries named by `paths` for the interface and tells it, when it listens already.
+/// Keeps what the OS handed over for the interface, and tells it when it listens already: the libraries
+/// to open, and the font files and folders to import.
 fn request_open(app: &AppHandle, paths: impl IntoIterator<Item = PathBuf>) {
-    let libraries: Vec<String> =
-        paths.into_iter().filter(|p| library::manifest::is_library_path(p)).map(|p| p.to_string_lossy().into_owned()).collect();
-    if libraries.is_empty() {
-        return;
-    }
-    if let Some(state) = app.try_state::<AppState>() {
+    let (libraries, imports) = sort_opened(paths);
+    let Some(state) = app.try_state::<AppState>() else { return };
+    if !libraries.is_empty() {
         state.pending_open.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).extend(libraries);
         let _ = app.emit("open-library", ());
     }
+    if !imports.is_empty() {
+        state.pending_import.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).extend(imports);
+        let _ = app.emit("import-paths", ());
+    }
+}
+
+/// Splits what was opened into libraries and things to import (font files, folders). The rest is ignored.
+fn sort_opened(paths: impl IntoIterator<Item = PathBuf>) -> (Vec<String>, Vec<String>) {
+    let (mut libraries, mut imports) = (Vec::new(), Vec::new());
+    for path in paths {
+        let text = path.to_string_lossy().into_owned();
+        if library::manifest::is_library_path(&path) {
+            libraries.push(text);
+        } else if path.is_dir() || fonts::is_font_file(&path) {
+            imports.push(text);
+        }
+    }
+    (libraries, imports)
+}
+
+#[tauri::command]
+fn take_pending_import(state: State<AppState>) -> Vec<String> {
+    std::mem::take(&mut state.pending_import.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
 }
 
 #[tauri::command]
@@ -1166,6 +1250,7 @@ pub fn run() {
             deactivate_all,
             document_reports,
             take_pending_open,
+            take_pending_import,
             libraries::list_libraries,
             libraries::create_library,
             libraries::open_library,
@@ -1561,6 +1646,67 @@ mod tests {
         fs::remove_file(&files[0]).unwrap();
         mark_available(&mut library.faces);
         assert!(!library.faces[0].available);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn opened_things_go_to_libraries_or_imports() {
+        let root = temp_root("opened");
+        let (folder, font, library) = (root.join("Fonts"), root.join("a.otf"), root.join("Team.typeshelf"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(&library).unwrap();
+        fs::write(&font, b"x").unwrap();
+        let text = |p: &Path| p.to_string_lossy().into_owned();
+        let other = root.join("notes.txt");
+        fs::write(&other, b"x").unwrap();
+        let (libraries, imports) = sort_opened([library.clone(), folder.clone(), font.clone(), other]);
+        assert_eq!((libraries, imports), (vec![text(&library)], vec![text(&folder), text(&font)]));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// Two different system fonts, to tell what lands in which folder.
+    fn two_fonts() -> Option<(PathBuf, PathBuf)> {
+        let pairs = [
+            ("/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
+            ("C:\\Windows\\Fonts\\arial.ttf", "C:\\Windows\\Fonts\\arialbd.ttf"),
+            ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+        ];
+        pairs.iter().map(|(a, b)| (PathBuf::from(a), PathBuf::from(b))).find(|(a, b)| a.exists() && b.exists())
+    }
+
+    /// Each folder imported becomes a collection, nested like the folders; formats not read are counted.
+    #[test]
+    fn import_makes_collections_from_folders() {
+        let Some((regular, bold)) = two_fonts() else { return };
+        let root = temp_root("folders");
+        let state = AppState::for_tests(&root);
+        let top = root.join("Brand");
+        fs::create_dir_all(top.join("Bold")).unwrap();
+        fs::copy(&regular, top.join("a.ttf")).unwrap();
+        fs::copy(&bold, top.join("Bold").join("b.ttf")).unwrap();
+        fs::write(top.join("c.woff2"), b"web").unwrap();
+        fs::write(top.join("._hidden.woff"), b"junk").unwrap();
+        let path = top.to_string_lossy().into_owned();
+
+        let summary = import_with(&state, vec![path.clone()], false, formats::Preference::Any, true).unwrap();
+        assert!(summary.imported >= 2, "{summary:?}");
+        assert_eq!((summary.collections, summary.unsupported.clone()), (2, vec!["c.woff2".to_string()]));
+        assert!(summary.failures.is_empty());
+        let library = library_blocking(&state).unwrap();
+        let named = |name: &str| library.collections.iter().find(|c| c.name == name).unwrap();
+        let (brand, sub) = (named("Brand"), named("Bold"));
+        assert_eq!((brand.parent.clone(), sub.parent.clone()), (None, Some(brand.id.clone())));
+        // Each holds the fonts of its own folder.
+        let inside = |id: &str| library.membership[id].len();
+        assert!(inside(&brand.id) >= 1 && inside(&sub.id) >= 1, "{:?}", library.membership);
+
+        // Importing again reuses them, and a plain import makes none.
+        let before = library.collections.len();
+        let again = import_with(&state, vec![path.clone()], false, formats::Preference::Any, true).unwrap();
+        assert_eq!((again.imported, again.collections), (0, 0));
+        assert_eq!(library_blocking(&state).unwrap().collections.len(), before);
+        let plain = import_with(&state, vec![path], false, formats::Preference::Any, false).unwrap();
+        assert_eq!(plain.collections, 0);
         let _ = fs::remove_dir_all(root);
     }
 

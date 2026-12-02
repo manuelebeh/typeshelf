@@ -318,6 +318,12 @@ const settings = {
   set copyOnImport(v: boolean) {
     store("copyOnImport", String(v));
   },
+  get folderCollections() {
+    return stored("folderCollections", "false") === "true";
+  },
+  set folderCollections(v: boolean) {
+    store("folderCollections", String(v));
+  },
   get language(): Language {
     const v = stored("language", "auto");
     return v === "en" || v === "fr" ? v : "auto";
@@ -1321,7 +1327,7 @@ const setStarredAll = (families: Family[], starred: boolean) =>
 async function importPaths(paths: string[]) {
   if (!paths.length || !canEdit()) return;
   toast(t("Importing…"), false, 60_000);
-  const summary = await run(api.importPaths(paths, settings.copyOnImport));
+  const summary = await run(api.importPaths(paths, settings.copyOnImport, settings.folderCollections));
   if (!summary) return;
   const parts: string[] = [];
   if (summary.imported || !summary.versions) parts.push(tn(summary.imported, "{n} style imported", "{n} styles imported"));
@@ -1330,10 +1336,23 @@ async function importPaths(paths: string[]) {
   if (summary.failures.length) parts.push(t("{n} unreadable", { n: summary.failures.length }));
   if (summary.switched) parts.push(tn(summary.switched, "{n} copy switched to the preferred format", "{n} copies switched to the preferred format"));
   if (summary.blocked.length) parts.push(tn(summary.blocked.length, "{n} web font blocked", "{n} web fonts blocked"));
+  if (summary.unsupported.length) parts.push(unsupportedLabel(summary.unsupported));
+  if (summary.collections) parts.push(tn(summary.collections, "{n} collection made", "{n} collections made"));
   toast(
     parts.join(" · "),
-    summary.imported + summary.versions === 0 && (summary.failures.length > 0 || summary.blocked.length > 0),
+    summary.imported + summary.versions === 0 && (summary.failures.length > 0 || summary.blocked.length > 0 || summary.unsupported.length > 0),
   );
+}
+
+/** "3 files not supported (WOFF2, Type 1)": the formats Typeshelf does not read are named. */
+function unsupportedLabel(files: string[]): string {
+  const kinds = new Set(
+    files.map((f) => {
+      const ext = f.split(".").pop()?.toLowerCase() ?? "";
+      return ["pfb", "pfa", "pfm", "afm"].includes(ext) ? "Type 1" : ext === "dfont" || ext === "suit" ? t("Mac font suitcase") : ext.toUpperCase();
+    }),
+  );
+  return tn(files.length, "{n} file not supported", "{n} files not supported") + ` (${[...kinds].join(", ")})`;
 }
 
 /** Copies installed font files into the library folder. */
@@ -4563,6 +4582,7 @@ function wire() {
     const shared = !!state.lib?.sharedBy;
     $<HTMLInputElement>("#setting-copy").checked = shared || settings.copyOnImport;
     $<HTMLInputElement>("#setting-copy").disabled = shared;
+    $<HTMLInputElement>("#setting-folders").checked = settings.folderCollections;
     $("#copy-forced").hidden = !shared;
     $<HTMLInputElement>("#setting-inspector").checked = settings.inspector;
     $<HTMLInputElement>("#setting-updates").checked = settings.updateCheck;
@@ -4615,6 +4635,9 @@ function wire() {
   });
   $<HTMLInputElement>("#setting-copy").addEventListener("change", (e) => {
     settings.copyOnImport = (e.target as HTMLInputElement).checked;
+  });
+  $<HTMLInputElement>("#setting-folders").addEventListener("change", (e) => {
+    settings.folderCollections = (e.target as HTMLInputElement).checked;
   });
   $<HTMLInputElement>("#setting-inspector").addEventListener("change", (e) => {
     settings.inspector = (e.target as HTMLInputElement).checked;
@@ -4795,6 +4818,12 @@ async function start() {
     /* not running inside Tauri */
   });
   openPending().catch((e) => toast(String(e), true));
+  // Fonts and folders dropped on the Dock icon, or opened with Typeshelf.
+  const importOpened = () => api.takePendingImport().then(importPaths, (e) => toast(String(e), true));
+  listen("import-paths", importOpened).catch(() => {
+    /* not running inside Tauri */
+  });
+  importOpened();
   listen("library-changed", reloadSoon).catch(() => {
     /* not running inside Tauri */
   });

@@ -162,6 +162,10 @@ export interface ImportSummary {
   /** Entries whose default copy now is the same version in the preferred format. */
   switched: number;
   failures: string[];
+  /** Fonts of a format Typeshelf does not read (WOFF, Type 1…), left out. */
+  unsupported: string[];
+  /** Collections made from the folders imported. */
+  collections: number;
 }
 
 export interface Axis {
@@ -383,7 +387,9 @@ export const api = {
   takePendingOpen: () => invoke<string[]>("take_pending_open"),
   deactivateAll: () => invoke<string[]>("deactivate_all"),
   systemFonts: () => invoke<Face[]>("system_fonts"),
-  importPaths: (paths: string[], copy: boolean) => invoke<ImportSummary>("import_paths", { paths, copy }),
+  importPaths: (paths: string[], copy: boolean, collections = false) =>
+    invoke<ImportSummary>("import_paths", { paths, copy, collections }),
+  takePendingImport: () => invoke<string[]>("take_pending_import"),
   removeFamilies: (families: string[]) => invoke<string[]>("remove_families", { families }),
   setActivation: (paths: string[], scope: Scope) => invoke<string[]>("set_activation", { paths, scope }),
   /** Turns styles on or off: the styles of a collection that are not asked for stay as they are. */
