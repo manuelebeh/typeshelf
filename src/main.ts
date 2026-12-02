@@ -4,7 +4,7 @@ import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { COMPARE_COLORS, COMPARE_MAX, compareSvgs, metricsTable, type Compared, type CompareMode } from "./compare";
-import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type FaceDetails, type Instance, type GoogleCatalog, type GoogleFamily, type GoogleInstalled, type DuplicateCopy, type DuplicateGroup, type Collection, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type FontUsage, type DocumentReport, type PluginApiStatus, type PluginInstallState, type Scope, type UpdateInfo, type SmartSet, type Tag } from "./api";
+import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type IconGlyph, type FaceDetails, type Instance, type GoogleCatalog, type GoogleFamily, type GoogleInstalled, type DuplicateCopy, type DuplicateGroup, type Collection, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type FontUsage, type DocumentReport, type PluginApiStatus, type PluginInstallState, type Scope, type UpdateInfo, type SmartSet, type Tag } from "./api";
 import {
   categoryLabel,
   classOf,
@@ -56,6 +56,7 @@ import { outlineFile, outlineSvg, type GlyphOutline } from "./outline";
 import { ALL_COLUMNS, COLUMNS, DEFAULT_COLUMNS, gridTemplate, moveColumn, parseColumns, tableMinWidth, type ColumnId } from "./columns";
 import { closestFace, oneLine, designCSS, designLines, frameMode, frameModes, MAX_LINES, type FrameMode } from "./design";
 import { hydrateIcons, icon } from "./icons";
+import { codeOf, copyForms, iconMatches, labelOf, looksLikeIcons } from "./symbols";
 import { dateLocale, N_, setLanguage, t, tn, translateStatic, type Language } from "./i18n";
 import { timed } from "./perf";
 import { isDeclared, loadWaiting, previewFamily } from "./previewfonts";
@@ -494,6 +495,150 @@ const fileId = (face: Face) => face.previewId ?? face.id;
 /** Lazily declares an @font-face for a face and returns its CSS family name. */
 const cssFont = (face: Face) => previewFamily(state.lib?.id ?? "", fileId(face));
 
+// ------------------------------------------------------------------ icon fonts
+
+/** Symbols shown before "Show more": a font can hold thousands. */
+const ICON_PAGE = 360;
+
+const iconView = {
+  /** Family key → its symbols, being read, or why they could not be read. */
+  glyphs: new Map<string, IconGlyph[] | "loading" | { error: string }>(),
+  /** The family searched alone, or "" for all of them. */
+  font: "",
+  /** `family key|glyph id` of the symbol whose copies are offered. */
+  selected: "",
+  limit: ICON_PAGE,
+  query: "",
+  frame: 0,
+};
+
+const iconFamilies = () => state.families.filter((f) => matches(f, "icons")).sort((a, b) => byName.compare(a.name, b.name));
+
+function loadIconGlyphs(fam: Family) {
+  if (iconView.glyphs.has(fam.key)) return;
+  iconView.glyphs.set(fam.key, "loading");
+  api.iconGlyphs(fileId(cardFace(fam))).then(
+    (list) => iconView.glyphs.set(fam.key, list),
+    (e) => iconView.glyphs.set(fam.key, { error: String(e) }),
+  ).finally(() => {
+    // One redraw for the families that finish together.
+    iconView.frame ||= requestAnimationFrame(() => {
+      iconView.frame = 0;
+      if (isIcons()) renderIcons();
+    });
+  });
+}
+
+/** What shows a symbol: its character, or the word of its ligature when no character draws it. */
+const iconText = (g: IconGlyph) => (g.codepoint !== null ? String.fromCodePoint(g.codepoint) : (g.ligatures[0] ?? ""));
+
+function renderIcons() {
+  $("#filter-bar").hidden = true;
+  previewObserver?.disconnect();
+  const list = $("#family-list");
+  list.classList.remove("rows");
+  const families = iconFamilies();
+  if (iconView.font && !families.some((f) => f.key === iconView.font)) iconView.font = "";
+  const scope = iconView.font ? families.filter((f) => f.key === iconView.font) : families;
+  scope.forEach(loadIconGlyphs);
+  if (state.search !== iconView.query) {
+    iconView.query = state.search;
+    iconView.limit = ICON_PAGE;
+  }
+  const found: { fam: Family; g: IconGlyph }[] = [];
+  let reading = 0;
+  let failed = "";
+  let total = 0;
+  for (const fam of scope) {
+    const got = iconView.glyphs.get(fam.key);
+    if (Array.isArray(got)) {
+      total += got.length;
+      for (const g of got) if (iconMatches(g, state.search)) found.push({ fam, g });
+    } else if (got && got !== "loading") failed = got.error;
+    else reading++;
+  }
+  $("#list-title").textContent = t("Icon fonts");
+  $("#list-subtitle").textContent = reading ? t("reading the symbols…") : tn(found.length, "{n} symbol", "{n} symbols");
+  const picker = `<select id="icon-font" aria-label="${esc(t("Icon font"))}">
+      <option value="">${esc(t("All icon fonts"))} (${families.length})</option>
+      ${families.map((f) => `<option value="${esc(f.key)}"${f.key === iconView.font ? " selected" : ""}>${esc(f.name)}</option>`).join("")}
+    </select>`;
+  const chosen = found.find((c) => `${c.fam.key}|${c.g.glyphId}` === iconView.selected);
+  const detail = chosen ? iconDetail(chosen.fam, chosen.g) : `<p class="icon-hint">${esc(t("Search by name, by the word of a ligature or by code (E001). Select a symbol to copy it."))}</p>`;
+  const shown = found.slice(0, iconView.limit);
+  const rest = found.length - shown.length;
+  list.classList.toggle("is-empty", false);
+  list.innerHTML = `<div class="icon-bar">${picker}${detail}</div>${
+    shown.length
+      ? shown
+          .map(({ fam, g }) => {
+            const key = `${fam.key}|${g.glyphId}`;
+            const text = iconText(g);
+            return `<button type="button" class="icon-cell${key === iconView.selected ? " selected" : ""}" data-icon="${esc(key)}" title="${esc(labelOf(g))}">
+              <span class="icon-glyph" style="font-family:${previewFamily(state.lib?.id ?? "", fileId(cardFace(fam)))}">${esc(text)}</span>
+              <span class="icon-label">${esc(labelOf(g))}</span></button>`;
+          })
+          .join("")
+      : `<div class="icon-empty">${
+          reading
+            ? `<span class="spinner"></span> ${esc(t("Reading the symbols…"))}`
+            : failed
+              ? esc(failed)
+              : esc(total ? t("No symbol matches the search.") : t("These fonts have no symbols to list."))
+        }</div>`
+  }${rest > 0 ? `<button class="more-button" data-action="icons-more">${esc(t("Show more ({n} left)", { n: rest }))}</button>` : ""}`;
+}
+
+function iconDetail(fam: Family, g: IconGlyph): string {
+  const forms = copyForms(g);
+  const names: Record<string, string> = { char: t("Character"), css: t("CSS code"), html: t("HTML entity"), ligature: t("Ligature word"), name: t("Name") };
+  return `<div class="icon-detail">
+    <span class="icon-big" style="font-family:${previewFamily(state.lib?.id ?? "", fileId(cardFace(fam)))}">${esc(iconText(g))}</span>
+    <div class="icon-info"><strong>${esc(labelOf(g))}</strong><span>${esc(fam.name)}${g.codepoint !== null ? ` · ${esc(codeOf(g))}` : ""}</span>
+      <div class="icon-copies">${forms.map((f) => `<button type="button" data-icon-copy="${f.key}" title="${esc(f.text)}">${esc(names[f.key])}</button>`).join("")}<button type="button" data-icon-copy="svg">SVG</button></div></div>
+  </div>`;
+}
+
+function iconsChange(target: HTMLElement) {
+  if (target.id !== "icon-font") return;
+  iconView.font = (target as HTMLSelectElement).value;
+  iconView.selected = "";
+  iconView.limit = ICON_PAGE;
+  renderIcons();
+}
+
+function iconsClick(target: HTMLElement) {
+  if (target.closest('[data-action="icons-more"]')) {
+    iconView.limit += ICON_PAGE;
+    const scroll = $("#family-list").scrollTop;
+    renderIcons();
+    $("#family-list").scrollTop = scroll;
+    return;
+  }
+  const cell = target.closest<HTMLElement>("[data-icon]");
+  if (cell) {
+    iconView.selected = iconView.selected === cell.dataset.icon ? "" : cell.dataset.icon!;
+    const scroll = $("#family-list").scrollTop;
+    renderIcons();
+    $("#family-list").scrollTop = scroll;
+    return;
+  }
+  const copy = target.closest<HTMLElement>("[data-icon-copy]")?.dataset.iconCopy;
+  if (!copy) return;
+  const [key, gid] = iconView.selected.split("|");
+  const fam = familyByKey(key);
+  const g = (iconView.glyphs.get(key) as IconGlyph[] | undefined)?.find((x) => String(x.glyphId) === gid);
+  if (!fam || !g) return;
+  const done = () => toast(t("Copied"));
+  const failedCopy = () => toast(t("Copy failed"), true);
+  if (copy === "svg") {
+    api.glyphOutlineById(fileId(cardFace(fam)), g.glyphId).then((o) => navigator.clipboard.writeText(outlineFile(o)).then(done, failedCopy), (e) => toast(String(e), true));
+    return;
+  }
+  const text = copyForms(g).find((f) => f.key === copy)?.text;
+  if (text) navigator.clipboard.writeText(text).then(done, failedCopy);
+}
+
 // ------------------------------------------------------------------ derived data
 
 const byName = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
@@ -706,6 +851,8 @@ function matches(family: Family, key: string): boolean {
       return family.system && !family.adobe;
     case "adobe":
       return family.adobe;
+    case "icons":
+      return looksLikeIcons(family.name, family.classification);
     case "library":
       return family.inLibrary && !family.system;
     case "active":
@@ -1261,6 +1408,7 @@ function sidebarTitle(): string {
     starred: t("Favorites"),
     system: t("System fonts"),
     adobe: t("Adobe Fonts"),
+    icons: t("Icon fonts"),
     library: t("Imported"),
     active: t("Active"),
     temporary: t("Temporarily active"),
@@ -1530,7 +1678,7 @@ async function editExistingTag(tag: Tag) {
 
 /** A view that a smart set can be made from: not a set itself, and something narrows it. */
 const canSaveSmartSet = () =>
-  !isGoogle() && !isInsights() && !state.sidebar.startsWith("set:") && (filterCount() > 0 || !!state.search.trim());
+  !isGoogle() && !isInsights() && !isIcons() && !state.sidebar.startsWith("set:") && (filterCount() > 0 || !!state.search.trim());
 
 const currentQuery = () =>
   serializeQuery({ scope: state.sidebar, search: state.search, field: settings.searchIn, filter: state.filter });
@@ -1879,6 +2027,7 @@ function renderSidebar() {
     ${item("starred", t("Favorites"), icon("star"))}
     ${item("system", t("System fonts"), icon("system"))}
     ${state.families.some((f) => f.adobe) ? item("adobe", t("Adobe Fonts"), icon("cloud")) : ""}
+    ${countOf("icons") ? item("icons", t("Icon fonts"), icon("shapes")) : ""}
     ${item("library", t("Imported"), icon("imported"))}
     ${item("recent", t("Recently added"), icon("recent"))}
     ${item("used", t("Recently used"), icon("used"))}
@@ -2215,8 +2364,10 @@ function drawList() {
     familyList.stop();
     return renderCompare();
   }
-  if (isInsights() || isGoogle()) familyList.stop();
+  $("#family-list").classList.toggle("icons", isIcons());
+  if (isInsights() || isGoogle() || isIcons()) familyList.stop();
   if (isInsights()) return renderInsights();
+  if (isIcons()) return renderIcons();
   renderFilterBar();
   if (isGoogle()) return renderGoogleList();
   const families = visibleFamilies();
@@ -2462,6 +2613,7 @@ function renderGoogleDetail(pane: HTMLElement, g: GoogleFamily) {
 // ------------------------------------------------------------------ insights: duplicates & conflicts
 
 const isInsights = () => state.sidebar === "insights";
+const isIcons = () => state.sidebar === "icons";
 
 let insightsRequest = 0;
 
@@ -3018,7 +3170,7 @@ function compareChange(target: HTMLElement) {
 
 // ------------------------------------------------------------------ design applications
 
-const designActive = () => !!state.design && !isGoogle() && !isInsights() && !state.compare;
+const designActive = () => !!state.design && !isGoogle() && !isInsights() && !isIcons() && !state.compare;
 
 /** The face of the font used in the document and the card colour, read once per rendering. */
 let designContext: { reference: Face | null; card: string } = { reference: null, card: "" };
@@ -3491,7 +3643,7 @@ function renderDetail() {
   const pane = $("#detail");
   pane.classList.remove("missing");
   $("#inspector-button").classList.toggle("on", settings.inspector);
-  if (isInsights() || state.compare) {
+  if (isInsights() || isIcons() || state.compare) {
     pane.hidden = true;
     pane.innerHTML = "";
     return;
@@ -4439,6 +4591,7 @@ function wire() {
 
   const list = $("#family-list");
   list.addEventListener("change", (e) => {
+    if (isIcons()) return iconsChange(e.target as HTMLElement);
     if (state.compare) return compareChange(e.target as HTMLElement);
     const box = e.target as HTMLInputElement;
     if (!box.dataset.path) return;
@@ -4450,6 +4603,7 @@ function wire() {
   list.addEventListener("click", (e) => {
     const target = e.target as HTMLElement;
     if (isInsights()) return insightsClick(target);
+    if (isIcons()) return iconsClick(target);
     if (state.compare) return compareClick(target);
     if (target.closest('[data-action="import"]')) return void importDialog();
     const filter = target.closest<HTMLElement>("[data-filter]");
@@ -4632,7 +4786,7 @@ function wire() {
     if (psName && e.dataTransfer?.dropEffect === "none") dropOnCanvas(psName);
   });
   list.addEventListener("keydown", (e) => {
-    if (isInsights() || state.compare) return;
+    if (isInsights() || isIcons() || state.compare) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a" && !isGoogle()) {
       e.preventDefault();
       const all = visibleFamilies();

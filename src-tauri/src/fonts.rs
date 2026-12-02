@@ -1,6 +1,6 @@
 //! Font file parsing (portable: relies on ttf-parser, not on the OS font stack).
 
-use crate::model::{Axis, Face, FaceDetails, FaceMetrics, GlyphOutline, Instance, OutlinePoint};
+use crate::model::{Axis, Face, FaceDetails, FaceMetrics, GlyphOutline, IconGlyph, Instance, OutlinePoint};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -395,15 +395,10 @@ impl ttf_parser::OutlineBuilder for PathBuilder {
     }
 }
 
-/// The outline of the glyph a character maps to, with its name, width and the measures of the style.
-pub fn outline(path: &Path, index: u32, character: u32) -> Result<GlyphOutline, String> {
-    let data = map(path)?;
-    let face = ttf_parser::Face::parse(&data, index).map_err(|e| e.to_string())?;
-    let c = char::from_u32(character).ok_or("Not a character")?;
-    let glyph = face.glyph_index(c).ok_or("This style has no glyph for this character")?;
+fn shape(face: &ttf_parser::Face, glyph: ttf_parser::GlyphId) -> GlyphOutline {
     let mut builder = PathBuilder::default();
     let bounds = face.outline_glyph(glyph, &mut builder).map(|r| [r.x_min, r.y_min, r.x_max, r.y_max]);
-    Ok(GlyphOutline {
+    GlyphOutline {
         glyph_id: glyph.0,
         name: face.glyph_name(glyph).map(str::to_string),
         path: builder.path,
@@ -411,8 +406,111 @@ pub fn outline(path: &Path, index: u32, character: u32) -> Result<GlyphOutline, 
         handles: builder.handles,
         advance: face.glyph_hor_advance(glyph).unwrap_or(0),
         bounds,
-        metrics: vertical_metrics(&face),
-    })
+        metrics: vertical_metrics(face),
+    }
+}
+
+/// The outline of the glyph a character maps to, with its name, width and the measures of the style.
+pub fn outline(path: &Path, index: u32, character: u32) -> Result<GlyphOutline, String> {
+    let data = map(path)?;
+    let face = ttf_parser::Face::parse(&data, index).map_err(|e| e.to_string())?;
+    let c = char::from_u32(character).ok_or("Not a character")?;
+    let glyph = face.glyph_index(c).ok_or("This style has no glyph for this character")?;
+    Ok(shape(&face, glyph))
+}
+
+/// The shape of one glyph, by its number: icon fonts have symbols no character is bound to.
+pub fn outline_glyph(path: &Path, index: u32, glyph: u16) -> Result<GlyphOutline, String> {
+    let data = map(path)?;
+    let face = ttf_parser::Face::parse(&data, index).map_err(|e| e.to_string())?;
+    let glyph = ttf_parser::GlyphId(glyph);
+    Ok(shape(&face, glyph))
+}
+
+/// The most symbols one font gives; a font with more is a text font, not an icon set.
+const ICON_LIMIT: usize = 30_000;
+
+/// A name the font gives a glyph, unless a tool generated it from the number or the character.
+fn real_glyph_name(name: &str) -> bool {
+    let followed_by =
+        |prefix: &str, ok: fn(char) -> bool| name.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty() && rest.chars().all(ok));
+    let hex = |c: char| c.is_ascii_hexdigit();
+    let digit = |c: char| c.is_ascii_digit();
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name != "nonmarkingreturn"
+        && !followed_by("uni", hex)
+        && !followed_by("u", hex)
+        && !followed_by("glyph", digit)
+        && !followed_by("cid", digit)
+        && !followed_by("gid", digit)
+        && !followed_by("g", digit)
+}
+
+/// The symbols of a font: the characters that draw them, their names and the words that ligatures turn into them.
+pub fn icon_glyphs(path: &Path, index: u32) -> Result<Vec<IconGlyph>, String> {
+    use ttf_parser::gsub::SubstitutionSubtable;
+    let data = map(path)?;
+    let face = ttf_parser::Face::parse(&data, index).map_err(|e| e.to_string())?;
+    let count = face.number_of_glyphs();
+    // Glyph → the lowest character that draws it, and the other way round for ligature spelling.
+    let mut character: HashMap<u16, u32> = HashMap::new();
+    let mut glyph_of: HashMap<u32, u16> = HashMap::new();
+    if let Some(cmap) = face.tables().cmap {
+        for sub in cmap.subtables.into_iter().filter(|s| s.is_unicode()) {
+            sub.codepoints(|cp| {
+                if let Some(g) = sub.glyph_index(cp) {
+                    glyph_of.entry(cp).or_insert(g.0);
+                    let lowest = character.entry(g.0).or_insert(cp);
+                    *lowest = (*lowest).min(cp);
+                }
+            });
+        }
+    }
+    // The text each glyph is spelt by, when every glyph of a ligature is a character.
+    let mut ligatures: HashMap<u16, Vec<String>> = HashMap::new();
+    let mut parts: HashSet<u16> = HashSet::new();
+    if let Some(gsub) = face.tables().gsub {
+        let spell = |g: ttf_parser::GlyphId| character.get(&g.0).and_then(|&cp| char::from_u32(cp));
+        for lookup in gsub.lookups {
+            for sub in lookup.subtables.into_iter::<SubstitutionSubtable>() {
+                let SubstitutionSubtable::Ligature(ligature) = sub else { continue };
+                for first in 0..count {
+                    let first = ttf_parser::GlyphId(first);
+                    let Some(set) = ligature.coverage.get(first).and_then(|i| ligature.ligature_sets.get(i)) else { continue };
+                    for lig in set {
+                        let text: Option<String> = std::iter::once(first).chain(lig.components).map(spell).collect();
+                        if let Some(text) = text {
+                            parts.insert(first.0);
+                            parts.extend(lig.components.into_iter().map(|g| g.0));
+                            let words = ligatures.entry(lig.glyph.0).or_default();
+                            if !words.contains(&text) {
+                                words.push(text);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for gid in 1..count {
+        let codepoint = character.get(&gid).copied();
+        let words = ligatures.remove(&gid).unwrap_or_default();
+        // The letters a ligature is spelt with are the alphabet of the font, not its symbols.
+        if words.is_empty() && parts.contains(&gid) {
+            continue;
+        }
+        let name = face.glyph_name(ttf_parser::GlyphId(gid)).filter(|n| real_glyph_name(n)).map(str::to_string);
+        if codepoint.is_none() && words.is_empty() && name.is_none() {
+            continue;
+        }
+        out.push(IconGlyph { glyph_id: gid, codepoint, name, ligatures: words });
+        if out.len() >= ICON_LIMIT {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 /// Runs `work` on every item over the available cores; results come in the order of the items.
@@ -587,6 +685,53 @@ mod tests {
         // Latin letters are covered; a private use character is not; spaces and repeats do not count.
         let missing = missing(&path, 0, "Aa  \u{E000}\u{E000} b\u{200B}").unwrap();
         assert_eq!(missing, vec![0xE000]);
+    }
+
+    #[test]
+    fn lists_the_symbols_of_a_font_and_draws_them_by_number() {
+        let Some(path) = system_font(&[
+            "/System/Library/Fonts/Apple Symbols.ttf",
+            "/System/Library/Fonts/Supplemental/Webdings.ttf",
+            "C:\\Windows\\Fonts\\webdings.ttf",
+        ]) else {
+            return;
+        };
+        let symbols = icon_glyphs(&path, 0).unwrap();
+        assert!(symbols.len() > 50);
+        assert!(symbols.iter().all(|s| s.glyph_id > 0));
+        assert!(symbols.iter().any(|s| s.codepoint.is_some()));
+        let drawn = symbols.iter().find(|s| s.codepoint.is_some()).unwrap();
+        let outline = outline_glyph(&path, 0, drawn.glyph_id).unwrap();
+        assert_eq!(outline.glyph_id, drawn.glyph_id);
+        assert!(!outline.path.is_empty() || outline.bounds.is_none());
+    }
+
+    #[test]
+    fn names_the_words_a_ligature_turns_into_a_symbol() {
+        // Text fonts ligate "fi" and the like: the glyph is found with its spelling.
+        let Some(path) = system_font(&[
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
+            "C:\\Windows\\Fonts\\arial.ttf",
+        ]) else {
+            return;
+        };
+        let symbols = icon_glyphs(&path, 0).unwrap();
+        let spelt: Vec<&String> = symbols.iter().flat_map(|s| &s.ligatures).collect();
+        assert!(!spelt.is_empty());
+        assert!(spelt.iter().all(|w| w.chars().count() >= 2));
+    }
+
+    #[test]
+    fn real_glyph_names_are_told_from_generated_ones() {
+        assert!(real_glyph_name("home"));
+        assert!(real_glyph_name("arrow-left"));
+        assert!(real_glyph_name("uniFB01_fi"));
+        assert!(!real_glyph_name("uniE001"));
+        assert!(!real_glyph_name("glyph123"));
+        assert!(!real_glyph_name("cid00012"));
+        assert!(!real_glyph_name(".notdef"));
+        assert!(!real_glyph_name("u1F600"));
     }
 
     #[test]

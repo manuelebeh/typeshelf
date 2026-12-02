@@ -92,6 +92,7 @@ const faces: Face[] = [
   face(`${SUP}/Georgia Bold.ttf`, "Georgia", "Bold", { weight: 700, features: ["kern", "liga", "onum"] }),
   face(`${SUP}/Courier New.ttf`, "Courier New", "Regular", { mono: true, classification: "mono" }),
   face(`${SUP}/Skia.ttf`, "Skia", "Regular", { variable: true, classification: "sans", starred: true, features: ["kern", "liga", "smcp", "ss01", "tnum"] }),
+  face(`${SUP}/Webdings.ttf`, "Webdings", "Regular", { classification: "symbol" }),
   face(`${SUP}/Didot.ttc`, "Didot", "Regular", { classification: "serif" }),
   face(`${SUP}/Trebuchet MS.ttf`, "Trebuchet MS", "Regular", { classification: "sans" }),
   face("/Volumes/Studio/Brand Grotesk.otf", "Brand Grotesk", "Regular", { classification: "sans", available: false, importedOn: "Studio iMac" }),
@@ -551,6 +552,14 @@ const commands: Record<string, (a: any) => unknown> = {
   delete_smart_set: ({ id }: { id: string }) => void smartSets.splice(smartSets.findIndex((s) => s.id === id), 1),
   face_details: ({ id }: { id: string }) => details(id),
   // A rounded shape stands for the glyph: a contour and a counter, with points on and off the curve.
+  icon_glyphs: () =>
+    Array.from({ length: 60 }, (_, i) => ({
+      glyphId: i + 1,
+      codepoint: 0x21 + i,
+      name: ["home", "search", "star", "heart", "gear", "trash"][i % 6] + (i >= 6 ? `-${Math.floor(i / 6)}` : ""),
+      ligatures: i % 3 === 0 ? [["home", "search", "star", "heart", "gear", "trash"][i % 6] + (i >= 6 ? `_${Math.floor(i / 6)}` : "")] : [],
+    })),
+  glyph_outline_by_id: ({ glyph }: { glyph: number }) => commands.glyph_outline({ character: glyph }),
   glyph_outline: ({ character }: { character: number }) => {
     const k = 0.55;
     const ring = (r: number) => `M${-r} 0C${-r} ${r * k} ${-r * k} ${r} 0 ${r}C${r * k} ${r} ${r} ${r * k} ${r} 0C${r} ${-r * k} ${r * k} ${-r} 0 ${-r}C${-r * k} ${-r} ${-r} ${-r * k} ${-r} 0Z`;
