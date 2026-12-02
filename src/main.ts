@@ -3016,6 +3016,22 @@ function awaitReply(id: number, client: string) {
 const bridgeFailure = (client: string, error: unknown) =>
   toast(String(error) === `${client} is not connected` ? t("{app} is not connected", { app: client }) : String(error), true);
 
+/** The style being dragged out of the list, by PostScript name. */
+let draggedFont: string | null = null;
+
+async function dropOnCanvas(psName: string) {
+  try {
+    const dropped = await api.bridgeDrop(psName);
+    if (!dropped) return;
+    awaitReply(dropped.id, dropped.client);
+    // Applying may have activated the font.
+    reload();
+  } catch (e) {
+    const known = String(e).match(/^Open the Typeshelf panel in (.+) to apply fonts to it$/);
+    toast(known ? t("Open the Typeshelf panel in {app} to apply fonts to it", { app: known[1] }) : String(e), true);
+  }
+}
+
 async function applyFont(client: string, face: Face) {
   try {
     awaitReply(await api.bridgeApply(client, face.psName), client);
@@ -4190,8 +4206,18 @@ function wire() {
       // Dragging one of the ticked families takes all of them.
       const keys = state.picked.has(row.dataset.family!) ? pickedFamilies().map((f) => f.key) : [row.dataset.family!];
       e.dataTransfer.setData(FAMILY_TYPE, JSON.stringify(keys));
-      e.dataTransfer.effectAllowed = "copy";
+      e.dataTransfer.effectAllowed = "copyMove";
+      // What would be applied if it is let go over an application: the style of the row, else the family's.
+      const fam = familyByKey(row.dataset.family!);
+      const face = fam?.faces.find((f) => f.id === row.dataset.face) ?? (fam ? matchingFace(fam) : null);
+      draggedFont = face && fam?.paths.length ? face.psName : null;
     }
+  });
+  // Let go outside every drop zone of Typeshelf: over the canvas of a design application, its plugin applies the font.
+  document.addEventListener("dragend", (e) => {
+    const psName = draggedFont;
+    draggedFont = null;
+    if (psName && e.dataTransfer?.dropEffect === "none") dropOnCanvas(psName);
   });
   list.addEventListener("keydown", (e) => {
     if (isInsights() || state.compare) return;

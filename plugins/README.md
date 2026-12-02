@@ -9,6 +9,11 @@ Typeshelf:
 
 - **Apply a font**: right-click a family or a style in Typeshelf, *Apply in Photoshop*. The font is
   activated until Typeshelf quits if need be, then set on the selected text, as one undo step.
+- **Drag a font onto the canvas**: drag a card or a style out of the Typeshelf window and let go over
+  the application. Typeshelf looks at which application is under the pointer (its name only, never its
+  content) and, when that one has its panel open, applies the font exactly like *Apply*. The font goes
+  to what is selected there, not to the layer under the pointer. Over any other application nothing
+  happens; over a design application without the panel open, Typeshelf says so. macOS and Windows.
 - **Preview in your design**: the toolbar button in Typeshelf, which names the connected
   application (or lists them when there are several), or *Preview in Typeshelf* in the
   panel (in Sketch, in **Plugins ▸ Typeshelf**), shows the selected text in every family with its lines,

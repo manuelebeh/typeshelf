@@ -12,6 +12,7 @@ mod machine;
 mod model;
 mod plugin_api;
 mod plugin_install;
+mod pointer;
 mod subsets;
 mod traits;
 mod updates;
@@ -1117,6 +1118,25 @@ fn bridge_apps() -> Vec<bridge::ConnectedApp> {
     bridge::global().connected(Instant::now())
 }
 
+/// A font let go outside the window: the application under the pointer gets it, when it has a plugin.
+/// `None` when the pointer is over anything else, Typeshelf included.
+#[tauri::command]
+async fn bridge_drop(app: AppHandle, ps_name: String) -> CmdResult<Option<BridgeDrop>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(owner) = pointer::app_under_cursor() else { return Ok(None) };
+        let dropped = plugin_api::drop_font(&app.state::<AppState>(), &owner, &ps_name)?;
+        Ok(dropped.map(|(client, id)| BridgeDrop { client, id }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(serde::Serialize)]
+struct BridgeDrop {
+    client: String,
+    id: u64,
+}
+
 /// The fonts of the documents the plugins reported lately, most recent first.
 #[tauri::command]
 fn document_reports(state: State<'_, AppState>) -> Vec<documents::Report> {
@@ -1288,6 +1308,7 @@ pub fn run() {
             plugin_uninstall,
             bridge_apps,
             bridge_apply,
+            bridge_drop,
             bridge_request_selection,
             updates::update_check,
             updates::update_install,

@@ -594,6 +594,34 @@ fn record_activated(state: &AppState, results: &[FontResult], kind: Use, app: &s
     crate::record_usage(state, &events);
 }
 
+/// The applications with a plugin, as the system names them: a font dropped on one of them is for its plugin.
+const DESIGN_APPS: [&str; 6] = ["Photoshop", "Illustrator", "After Effects", "InDesign", "Sketch", "Figma"];
+
+/// `squash`, with the program of After Effects ("AfterFX") under its application's name.
+fn app_key(name: &str) -> String {
+    squash(name).replace("afterfx", "aftereffects")
+}
+
+/// The name of the connected plugin that belongs to the application `owner` ("Adobe Photoshop 2026").
+fn plugin_of(owner: &str, connected: &[String]) -> Option<String> {
+    let owner = app_key(owner);
+    connected.iter().find(|name| owner.contains(&app_key(name))).cloned()
+}
+
+/// A font dropped where the pointer is, outside Typeshelf's window: the plugin of the application
+/// under it applies it. `Ok(None)` when that is not a design application, so the drop is just
+/// a drop somewhere else. Returns the plugin's name and the command's id.
+pub fn drop_font(state: &AppState, owner: &str, ps_name: &str) -> Result<Option<(String, u64)>, String> {
+    let connected: Vec<String> = bridge::global().connected(Instant::now()).into_iter().map(|a| a.name).collect();
+    if let Some(client) = plugin_of(owner, &connected) {
+        return apply_font(state, &client, ps_name).map(|id| Some((client, id)));
+    }
+    match DESIGN_APPS.iter().find(|name| app_key(owner).contains(&app_key(name))) {
+        Some(name) => Err(format!("Open the Typeshelf panel in {name} to apply fonts to it")),
+        None => Ok(None),
+    }
+}
+
 /// The token Typeshelf gave the installed Figma plugin, compared without stopping at the first difference.
 fn token_ok(given: Option<&str>) -> bool {
     let Some(expected) = DATA_DIR.get().and_then(|dir| crate::plugin_install::figma_token(dir)) else {
@@ -1120,6 +1148,24 @@ mod tests {
 
     fn figma<'a>(method: &'a str, url: &'a str, body: &'a str) -> Request<'a> {
         Request { origin: Some("null"), token: Some(FIGMA_TOKEN), client: Some("Figma"), ..req(method, url, body) }
+    }
+
+    #[test]
+    fn a_drop_goes_to_the_plugin_of_the_app_under_the_pointer() {
+        let connected: Vec<String> = ["Photoshop", "After Effects", "Figma"].map(String::from).into();
+        let of = |owner: &str| plugin_of(owner, &connected);
+        assert_eq!(of("Adobe Photoshop 2026").as_deref(), Some("Photoshop"));
+        assert_eq!(of("Adobe After Effects 2026").as_deref(), Some("After Effects"));
+        // Windows names the program, not the application.
+        assert_eq!(of("AfterFX").as_deref(), Some("After Effects"));
+        assert_eq!(of("Figma").as_deref(), Some("Figma"));
+        assert_eq!(of("Adobe Illustrator 2026"), None);
+        assert_eq!(of("Finder"), None);
+
+        // A design application without its panel open is told so; anything else is not a drop on a canvas.
+        let state = temp_state();
+        assert!(drop_font(&state, "Adobe InDesign 2026", "Arial-BoldMT").unwrap_err().contains("InDesign"));
+        assert_eq!(drop_font(&state, "Safari", "Arial-BoldMT"), Ok(None));
     }
 
     #[test]

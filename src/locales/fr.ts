@@ -75,6 +75,7 @@ export const fr: Record<string, string> = {
   "Inactive": "Inactives",
   "Recently added": "Ajoutées récemment",
   "Recently used": "Utilisées récemment",
+  "Open the Typeshelf panel in {app} to apply fonts to it": "Ouvrez le panneau Typeshelf dans {app} pour lui appliquer des polices",
   "Make a collection from each folder imported": "Créer une collection pour chaque dossier importé",
   "Folders inside it become collections inside that collection.": "Les dossiers qu'il contient deviennent des collections dans cette collection.",
   "{n} collection made": "{n} collection créée",
