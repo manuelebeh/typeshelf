@@ -414,7 +414,7 @@ export const esES: Record<string, string> = {
   "Plugins ▸ Typeshelf": "Plugins ▸ Typeshelf",
   "Window ▸ Extensions ▸ Typeshelf": "Ventana ▸ Extensiones ▸ Typeshelf",
   "Plugins ▸ Development ▸ Typeshelf": "Plugins ▸ Development ▸ Typeshelf",
-  "The plugins are for macOS and Windows.": "Los plugins son para macOS, Windows y Linux.",
+  "The plugins are for macOS and Windows.": "Los plugins son para macOS y Windows.",
   "Installed": "Instalado",
   "Update available": "Actualización disponible",
   "Install update": "Instalar la actualización",
