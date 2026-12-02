@@ -52,6 +52,7 @@ import {
   type Range,
   type SetFilter,
 } from "./filters";
+import { outlineFile, outlineSvg, type GlyphOutline } from "./outline";
 import { ALL_COLUMNS, COLUMNS, DEFAULT_COLUMNS, gridTemplate, moveColumn, parseColumns, tableMinWidth, type ColumnId } from "./columns";
 import { closestFace, oneLine, designCSS, designLines, frameMode, frameModes, MAX_LINES, type FrameMode } from "./design";
 import { hydrateIcons, icon } from "./icons";
@@ -244,6 +245,11 @@ const state = {
   features: new Map<string, boolean>(),
   axes: new Map<string, number>(),
   selectedChar: null as number | null,
+  /** The big character is drawn as a glyph or as its outline. */
+  glyphView: "glyph" as "glyph" | "outline",
+  showPoints: true,
+  /** The outlines read, by "file id:code"; `null` for a character the style cannot draw. */
+  outlines: new Map<string, GlyphOutline | null>(),
   tileColor: "blue",
   google: null as GoogleCatalog | null,
   googleLoading: false,
@@ -3524,6 +3530,34 @@ async function loadDetails(face: Face) {
   renderDetail();
 }
 
+const outlineKey = (face: Face, cp: number) => `${fileId(face)}:${cp}`;
+const askedOutlines = new Set<string>();
+
+async function loadOutline(face: Face, cp: number) {
+  const key = outlineKey(face, cp);
+  if (state.outlines.has(key) || askedOutlines.has(key)) return;
+  askedOutlines.add(key);
+  try {
+    state.outlines.set(key, await api.glyphOutline(fileId(face), cp));
+  } catch {
+    state.outlines.set(key, null);
+  }
+  askedOutlines.delete(key);
+  const shown = familyByKey(state.selected);
+  if (state.tab === "glyphs" && shown && currentFace(shown).id === face.id) renderDetail();
+}
+
+/** The big character of the Glyphs tab: the glyph itself, or its outline once read. */
+function heroGlyph(face: Face, cp: number): string {
+  if (state.glyphView === "glyph") return `<div class="char-big">${esc(String.fromCodePoint(cp))}</div>`;
+  const outline = state.outlines.get(outlineKey(face, cp));
+  if (outline === undefined) {
+    void loadOutline(face, cp);
+    return `<div class="char-outline muted small">${t("Reading the font…")}</div>`;
+  }
+  return `<div class="char-outline">${outline ? outlineSvg(outline, state.showPoints) : `<span class="muted small">${t("No outline for this character")}</span>`}</div>`;
+}
+
 async function loadLanguages(face: Face) {
   try {
     state.languages.set(face.id, await api.languageSupport(fileId(face), LANGUAGES.map((l) => l.sample)));
@@ -3624,12 +3658,19 @@ function renderTab(fam: Family, face: Face): string {
         </div>
         ${
           cp !== undefined
-            ? `<div class="char-hero" style="font-family:${font}">
-          <div class="char-big">${esc(String.fromCodePoint(cp))}</div>
+            ? `<div class="char-hero${state.glyphView === "outline" ? " outlined" : ""}" style="font-family:${font}">
+          ${heroGlyph(face, cp)}
           <div class="char-meta">
-            <div class="mono">U+${hex(cp)}</div>
+            <div class="mono">U+${hex(cp)}${state.glyphView === "outline" ? ` <span class="muted small">${esc(state.outlines.get(outlineKey(face, cp))?.name ?? "")}</span>` : ""}</div>
+            <div class="chip-row">
+              <button type="button" class="filter-chip${state.glyphView === "glyph" ? " on" : ""}" data-glyph-view="glyph">${t("Glyph")}</button>
+              <button type="button" class="filter-chip${state.glyphView === "outline" ? " on" : ""}" data-glyph-view="outline">${t("Outline")}</button>
+            </div>
             <div class="muted small">${t("{shown} of {total} characters · {glyphs} glyphs", { shown: shown.length, total: `${details.characters.length}${details.charactersTruncated ? "+" : ""}`, glyphs: face.glyphCount })}</div>
-            <button data-action="copy-char" data-cp="${cp}">${t("Copy")}</button>
+            <div class="chip-row">
+              <button data-action="copy-char" data-cp="${cp}">${t("Copy")}</button>
+              ${state.glyphView === "outline" ? `<button type="button" data-action="copy-svg" data-cp="${cp}">${t("Copy the SVG")}</button><label class="check"><input type="checkbox" data-outline-points${state.showPoints ? " checked" : ""} /> ${t("Points")}</label>` : ""}
+            </div>
           </div>
         </div>`
             : ""
@@ -4671,6 +4712,11 @@ function wire() {
       if (designActive()) refreshDesignFaces();
       return renderDetail();
     }
+    const view = target.closest<HTMLElement>("[data-glyph-view]");
+    if (view) {
+      state.glyphView = view.dataset.glyphView as "glyph" | "outline";
+      return renderDetail();
+    }
     const char = target.closest<HTMLElement>(".char[data-cp]");
     if (char) {
       state.selectedChar = +char.dataset.cp!;
@@ -4717,6 +4763,14 @@ function wire() {
         return void revealItemInDir(actionEl.dataset.path!).catch((err) => toast(String(err), true));
       case "copy-char":
         return copyChar(actionEl.dataset.cp);
+      case "copy-svg": {
+        const outline = state.outlines.get(outlineKey(currentFace(fam), +actionEl.dataset.cp!));
+        if (!outline) return;
+        return void navigator.clipboard.writeText(outlineFile(outline)).then(
+          () => toast(t("SVG copied")),
+          () => toast(t("Copy failed"), true),
+        );
+      }
       case "instance": {
         const details = state.details.get(currentFace(fam).id);
         const inst = details?.instances[+actionEl.dataset.index!];
@@ -4749,6 +4803,10 @@ function wire() {
       state.selectedChar = null;
       renderDetail();
       if (designActive()) refreshDesignFaces();
+    }
+    if (target.hasAttribute("data-outline-points")) {
+      state.showPoints = target.checked;
+      renderDetail();
     }
   });
   detail.addEventListener("input", (e) => {
