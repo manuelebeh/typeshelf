@@ -167,7 +167,10 @@ impl Env {
         } else if cfg!(windows) {
             std::env::var_os("APPDATA").map(PathBuf::from)
         } else {
-            None
+            // Only Figma's panel is installed on Linux, and it lives in Typeshelf's data folder.
+            std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         }?;
         Some(Env { resources, support, data_dir, system: true })
     }
@@ -235,7 +238,13 @@ fn renderer(plugin: &Plugin, token: Option<String>) -> impl Fn(&Path, Vec<u8>) -
 
 /// The plugins that can be installed on this system.
 fn available() -> impl Iterator<Item = &'static Plugin> {
-    PLUGINS.iter().filter(|p| cfg!(target_os = "macos") || (cfg!(windows) && p.kind != Kind::Sketch))
+    available_on(cfg!(target_os = "macos"), cfg!(windows))
+}
+
+/// The plugins of a system: all on macOS, all but Sketch on Windows, and on Linux only Figma's
+/// (the Adobe applications and Sketch do not exist there).
+fn available_on(mac: bool, windows: bool) -> impl Iterator<Item = &'static Plugin> {
+    PLUGINS.iter().filter(move |p| mac || (windows && p.kind != Kind::Sketch) || (!windows && p.kind == Kind::Figma))
 }
 
 fn find(id: &str) -> Result<&'static Plugin, String> {
@@ -565,7 +574,26 @@ mod debug_mode {
 
 // ---------------------------------------------------------------- applications
 
+/// Figma on Linux is the unofficial "Figma Linux": a program in the PATH, or its Flatpak, Snap or /opt install.
+#[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
+fn linux_figma_found(home: Option<&Path>, path: &std::ffi::OsStr) -> bool {
+    let in_path = std::env::split_paths(path).any(|dir| ["figma-linux", "figma_linux"].iter().any(|exe| dir.join(exe).exists()));
+    let mut places = vec![
+        PathBuf::from("/var/lib/flatpak/app/io.github.Figma_Linux.figma_linux"),
+        PathBuf::from("/opt/figma-linux"),
+        PathBuf::from("/snap/figma-linux"),
+    ];
+    if let Some(home) = home {
+        places.push(home.join(".local/share/flatpak/app/io.github.Figma_Linux.figma_linux"));
+    }
+    in_path || places.iter().any(|p| p.exists())
+}
+
 fn app_found(plugin: &Plugin) -> bool {
+    if cfg!(not(any(target_os = "macos", windows))) {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        return plugin.kind == Kind::Figma && linux_figma_found(home.as_deref(), &std::env::var_os("PATH").unwrap_or_default());
+    }
     let mut roots: Vec<PathBuf> = Vec::new();
     if cfg!(target_os = "macos") {
         roots.push(PathBuf::from("/Applications"));
@@ -612,12 +640,36 @@ fn app_running(plugin: &Plugin) -> bool {
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn app_running(_plugin: &Plugin) -> bool {
-    false
+fn app_running(plugin: &Plugin) -> bool {
+    plugin.kind == Kind::Figma && std::process::Command::new("pgrep").args(["-f", "figma-linux"]).output().is_ok_and(|o| o.status.success())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn each_system_gets_its_plugins() {
+        let ids = |mac, windows| available_on(mac, windows).map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(ids(false, false), ["figma"]);
+        assert_eq!(ids(false, true).len(), PLUGINS.len() - 1);
+        assert!(!ids(false, true).contains(&"sketch"));
+        assert_eq!(ids(true, false).len(), PLUGINS.len());
+    }
+
+    #[test]
+    fn figma_linux_is_found_where_it_installs() {
+        let dir = std::env::temp_dir().join(format!("typeshelf-figma-linux-{}", std::process::id()));
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        assert!(!linux_figma_found(Some(&dir), bin.as_os_str()));
+        fs::write(bin.join("figma-linux"), b"").unwrap();
+        assert!(linux_figma_found(Some(&dir), bin.as_os_str()));
+        let flatpak = dir.join(".local/share/flatpak/app/io.github.Figma_Linux.figma_linux");
+        let _ = fs::remove_file(bin.join("figma-linux"));
+        fs::create_dir_all(&flatpak).unwrap();
+        assert!(linux_figma_found(Some(&dir), bin.as_os_str()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     fn temp_env() -> Env {
@@ -664,7 +716,6 @@ mod tests {
         assert!(install(&env, "nope").is_err());
     }
 
-    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn figma_panel_gets_the_token_and_loses_it_on_removal() {
         let env = temp_env();

@@ -413,7 +413,7 @@ export const fr: Record<string, string> = {
   "Plugins ▸ Typeshelf": "Plugins ▸ Typeshelf",
   "Window ▸ Extensions ▸ Typeshelf": "Fenêtre ▸ Extensions ▸ Typeshelf",
   "Plugins ▸ Development ▸ Typeshelf": "Plugins ▸ Development ▸ Typeshelf",
-  "The plugins are for macOS and Windows.": "Les plugins sont pour macOS et Windows.",
+  "The plugins are for macOS, Windows and Linux.": "Les plugins sont pour macOS et Windows.",
   "Installed": "Installé",
   "Update available": "Mise à jour disponible",
   "Install update": "Mettre à jour",
