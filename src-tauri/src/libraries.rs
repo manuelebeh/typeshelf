@@ -781,7 +781,11 @@ mod tests {
         std::fs::remove_file(&location).unwrap();
         assert!(follow_files(&state, &os, false).unwrap());
         assert_eq!(machine(&state).scope_of(&location.to_string_lossy()).unwrap(), Scope::None);
-        assert!(becomes(false), "{ps_name} inactive once its file is gone");
+        // Windows keeps a font loaded until the application quits when its file is deleted first:
+        // GDI cannot be told to let go of a file that is no longer there.
+        if !cfg!(windows) {
+            assert!(becomes(false), "{ps_name} inactive once its file is gone");
+        }
         activation::clean_temporary_leftovers();
         let _ = std::fs::remove_dir_all(data);
     }
