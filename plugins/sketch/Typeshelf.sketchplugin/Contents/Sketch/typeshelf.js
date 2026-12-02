@@ -34,32 +34,39 @@ function pref(key) {
   return typeof value === "boolean" ? value : DEFAULTS[key];
 }
 
-// English texts are the keys; French is used when the system language is French.
-var FR = {
-  "Typeshelf is not open or does not accept plugins ({error})": "Typeshelf n'est pas ouvert ou n'accepte pas les plugins ({error})",
-  "Error {status}": "Erreur {status}",
-  "No document open.": "Aucun document ouvert.",
-  "All the fonts of the document are available.": "Toutes les polices du document sont disponibles.",
-  "This document uses no fonts.": "Ce document n'utilise aucune police.",
-  "Activating {n} font…": "Activation de {n} police…",
-  "Typeshelf asks first: see its window.": "Typeshelf demande d'abord : voyez sa fenêtre.",
-  "Activating {n} fonts…": "Activation de {n} polices…",
-  "{n} font activated.": "{n} police activée.",
-  "{n} fonts activated.": "{n} polices activées.",
-  "no font activated.": "aucune police activée.",
-  "Not found: {names}": "Introuvable : {names}",
-  "Reopen the document to see them.": "Rouvrez le document pour les voir.",
-  "Activate automatically when a document opens": "Activer automatiquement à l'ouverture d'un document",
-  "Look for missing ones on Google Fonts": "Chercher les absentes sur Google Fonts",
-  "Keep them active after Typeshelf quits": "Les garder actives après la fermeture de Typeshelf",
-  "Typeshelf must be open to activate fonts.": "Typeshelf doit être ouvert pour activer les polices.",
-  "Cancel": "Annuler",
-  "Select some text first.": "Sélectionnez d'abord du texte.",
+// English texts are the keys. A language is picked from the system language; English is the fallback.
+var KEYS = ["Typeshelf is not open or does not accept plugins ({error})", "Error {status}", "No document open.", "All the fonts of the document are available.", "This document uses no fonts.", "Activating {n} font…", "Typeshelf asks first: see its window.", "Activating {n} fonts…", "{n} font activated.", "{n} fonts activated.", "no font activated.", "Not found: {names}", "Reopen the document to see them.", "Activate automatically when a document opens", "Look for missing ones on Google Fonts", "Keep them active after Typeshelf quits", "Typeshelf must be open to activate fonts.", "Cancel", "Select some text first."];
+var TEXTS = {
+  "fr": ["Typeshelf n'est pas ouvert ou n'accepte pas les plugins ({error})", "Erreur {status}", "Aucun document ouvert.", "Toutes les polices du document sont disponibles.", "Ce document n'utilise aucune police.", "Activation de {n} police…", "Typeshelf demande d'abord : voyez sa fenêtre.", "Activation de {n} polices…", "{n} police activée.", "{n} polices activées.", "aucune police activée.", "Introuvable : {names}", "Rouvrez le document pour les voir.", "Activer automatiquement à l'ouverture d'un document", "Chercher les absentes sur Google Fonts", "Les garder actives après la fermeture de Typeshelf", "Typeshelf doit être ouvert pour activer les polices.", "Annuler", "Sélectionnez d'abord du texte."],
+  "de": ["Typeshelf ist nicht geöffnet oder akzeptiert keine Plugins ({error})", "Fehler {status}", "Kein Dokument geöffnet.", "Alle Schriften des Dokuments sind verfügbar.", "Dieses Dokument verwendet keine Schriften.", "{n} Schrift wird aktiviert …", "Typeshelf fragt zuerst nach: siehe sein Fenster.", "{n} Schriften werden aktiviert …", "{n} Schrift aktiviert.", "{n} Schriften aktiviert.", "keine Schrift aktiviert.", "Nicht gefunden: {names}", "Öffne das Dokument erneut, um sie zu sehen.", "Beim Öffnen eines Dokuments automatisch aktivieren", "Fehlende bei Google Fonts suchen", "Aktiv lassen, nachdem Typeshelf beendet wurde", "Typeshelf muss geöffnet sein, um Schriften zu aktivieren.", "Abbrechen", "Wähle zuerst Text aus."],
+  "es": ["Typeshelf no está abierto o no acepta plugins ({error})", "Error {status}", "Ningún documento abierto.", "Todas las fuentes del documento están disponibles.", "Este documento no usa ninguna fuente.", "Activando {n} fuente…", "Typeshelf pregunta primero: mira su ventana.", "Activando {n} fuentes…", "{n} fuente activada.", "{n} fuentes activadas.", "ninguna fuente activada.", "No encontradas: {names}", "Vuelve a abrir el documento para verlas.", "Activar automáticamente al abrir un documento", "Buscar las que faltan en Google Fonts", "Mantenerlas activas después de cerrar Typeshelf", "Typeshelf debe estar abierto para activar fuentes.", "Cancelar", "Selecciona primero algo de texto."],
+  "it": ["Typeshelf non è aperto o non accetta plugin ({error})", "Errore {status}", "Nessun documento aperto.", "Tutti i font del documento sono disponibili.", "Questo documento non usa font.", "Attivazione di {n} font…", "Typeshelf chiede prima: guarda la sua finestra.", "Attivazione di {n} font…", "{n} font attivato.", "{n} font attivati.", "nessun font attivato.", "Non trovati: {names}", "Riapri il documento per vederli.", "Attiva automaticamente all'apertura di un documento", "Cerca quelli mancanti su Google Fonts", "Mantienili attivi dopo la chiusura di Typeshelf", "Typeshelf deve essere aperto per attivare i font.", "Annulla", "Seleziona prima del testo."],
+  "nl": ["Typeshelf is niet geopend of accepteert geen plug-ins ({error})", "Fout {status}", "Geen document geopend.", "Alle lettertypen van het document zijn beschikbaar.", "Dit document gebruikt geen lettertypen.", "{n} lettertype activeren…", "Typeshelf vraagt eerst: zie het venster.", "{n} lettertypen activeren…", "{n} lettertype geactiveerd.", "{n} lettertypen geactiveerd.", "geen lettertype geactiveerd.", "Niet gevonden: {names}", "Open het document opnieuw om ze te zien.", "Automatisch activeren bij het openen van een document", "Ontbrekende zoeken op Google Fonts", "Actief houden nadat Typeshelf is afgesloten", "Typeshelf moet geopend zijn om lettertypen te activeren.", "Annuleer", "Selecteer eerst wat tekst."],
+  "pl": ["Typeshelf nie jest otwarty lub nie akceptuje wtyczek ({error})", "Błąd {status}", "Brak otwartego dokumentu.", "Wszystkie czcionki dokumentu są dostępne.", "Ten dokument nie używa czcionek.", "Aktywowanie czcionek: {n}…", "Typeshelf najpierw pyta: zobacz jego okno.", "Aktywowanie czcionek: {n}…", "Aktywowano czcionki: {n}.", "Aktywowano czcionki: {n}.", "nie aktywowano żadnej czcionki.", "Nie znaleziono: {names}", "Otwórz dokument ponownie, aby je zobaczyć.", "Aktywuj automatycznie po otwarciu dokumentu", "Szukaj brakujących w Google Fonts", "Zachowaj je aktywne po zamknięciu Typeshelf", "Typeshelf musi być otwarty, aby aktywować czcionki.", "Anuluj", "Najpierw zaznacz tekst."],
+  "pt": ["O Typeshelf não está aberto ou não aceita plugins ({error})", "Erro {status}", "Nenhum documento aberto.", "Todas as fontes do documento estão disponíveis.", "Este documento não usa fontes.", "Ativando {n} fonte…", "O Typeshelf pergunta primeiro: veja a janela dele.", "Ativando {n} fontes…", "{n} fonte ativada.", "{n} fontes ativadas.", "nenhuma fonte ativada.", "Não encontradas: {names}", "Reabra o documento para vê-las.", "Ativar automaticamente ao abrir um documento", "Procurar as ausentes no Google Fonts", "Mantê-las ativas depois que o Typeshelf for fechado", "O Typeshelf precisa estar aberto para ativar fontes.", "Cancelar", "Selecione algum texto primeiro."],
+  "tr": ["Typeshelf açık değil veya eklentileri kabul etmiyor ({error})", "Hata {status}", "Açık belge yok.", "Belgenin tüm yazı tipleri kullanılabilir.", "Bu belge hiçbir yazı tipi kullanmıyor.", "{n} yazı tipi etkinleştiriliyor…", "Typeshelf önce soruyor: penceresine bakın.", "{n} yazı tipi etkinleştiriliyor…", "{n} yazı tipi etkinleştirildi.", "{n} yazı tipi etkinleştirildi.", "hiçbir yazı tipi etkinleştirilmedi.", "Bulunamadı: {names}", "Görmek için belgeyi yeniden açın.", "Bir belge açıldığında otomatik etkinleştir", "Eksik olanları Google Fonts'ta ara", "Typeshelf kapandıktan sonra etkin tut", "Yazı tiplerini etkinleştirmek için Typeshelf açık olmalı.", "İptal", "Önce biraz metin seçin."],
+  "ru": ["Typeshelf не открыт или не принимает плагины ({error})", "Ошибка {status}", "Нет открытого документа.", "Все шрифты документа доступны.", "Этот документ не использует шрифты.", "Активация шрифтов: {n}…", "Typeshelf сначала спрашивает: посмотрите его окно.", "Активация шрифтов: {n}…", "Активировано шрифтов: {n}.", "Активировано шрифтов: {n}.", "ни один шрифт не активирован.", "Не найдено: {names}", "Откройте документ заново, чтобы их увидеть.", "Активировать автоматически при открытии документа", "Искать недостающие в Google Fonts", "Оставлять их активными после выхода из Typeshelf", "Для активации шрифтов Typeshelf должен быть открыт.", "Отмена", "Сначала выделите текст."],
+  "uk": ["Typeshelf не відкрито або він не приймає плагіни ({error})", "Помилка {status}", "Немає відкритого документа.", "Усі шрифти документа доступні.", "Цей документ не використовує шрифти.", "Активація шрифтів: {n}…", "Typeshelf спершу питає: подивіться його вікно.", "Активація шрифтів: {n}…", "Активовано шрифтів: {n}.", "Активовано шрифтів: {n}.", "жодного шрифту не активовано.", "Не знайдено: {names}", "Відкрийте документ знову, щоб їх побачити.", "Активувати автоматично під час відкриття документа", "Шукати відсутні в Google Fonts", "Залишати їх активними після виходу з Typeshelf", "Щоб активувати шрифти, Typeshelf має бути відкритий.", "Скасувати", "Спершу виділіть текст."],
+  "ja": ["Typeshelf が開いていないか、プラグインを受け付けていません（{error}）", "エラー {status}", "開いている書類がありません。", "書類のフォントはすべて利用可能です。", "この書類はフォントを使用していません。", "{n} 個のフォントを有効化中…", "Typeshelf が先に確認します。そのウインドウを見てください。", "{n} 個のフォントを有効化中…", "{n} 個のフォントを有効にしました。", "{n} 個のフォントを有効にしました。", "有効にしたフォントはありません。", "見つかりません：{names}", "表示するには書類を開き直してください。", "書類を開いたときに自動で有効にする", "不足分を Google Fonts で探す", "Typeshelf を終了した後も有効にしておく", "フォントを有効にするには Typeshelf を開いておく必要があります。", "キャンセル", "先にテキストを選択してください。"],
+  "ko": ["Typeshelf가 열려 있지 않거나 플러그인을 받지 않습니다({error})", "오류 {status}", "열려 있는 문서가 없습니다.", "문서의 모든 폰트를 사용할 수 있습니다.", "이 문서는 폰트를 사용하지 않습니다.", "폰트 {n}개 활성화 중…", "Typeshelf가 먼저 묻습니다. 해당 창을 확인하세요.", "폰트 {n}개 활성화 중…", "폰트 {n}개 활성화됨.", "폰트 {n}개 활성화됨.", "활성화된 폰트가 없습니다.", "찾을 수 없음: {names}", "보려면 문서를 다시 여세요.", "문서를 열 때 자동으로 활성화", "누락된 항목을 Google Fonts에서 찾기", "Typeshelf를 종료한 뒤에도 활성 상태 유지", "폰트를 활성화하려면 Typeshelf가 열려 있어야 합니다.", "취소", "먼저 텍스트를 선택하세요."],
+  "zh-Hans": ["Typeshelf 未打开或不接受插件（{error}）", "错误 {status}", "没有打开的文档。", "文档的所有字体都可用。", "此文档没有使用任何字体。", "正在启用 {n} 个字体…", "Typeshelf 会先询问：请查看它的窗口。", "正在启用 {n} 个字体…", "已启用 {n} 个字体。", "已启用 {n} 个字体。", "没有启用任何字体。", "未找到：{names}", "请重新打开文档以查看它们。", "打开文档时自动启用", "在 Google Fonts 上查找缺失的字体", "Typeshelf 退出后仍保持启用", "必须打开 Typeshelf 才能启用字体。", "取消", "请先选择一些文本。"],
+  "zh-Hant": ["Typeshelf 未開啟或不接受外掛程式（{error}）", "錯誤 {status}", "沒有開啟的文件。", "文件的所有字體都可用。", "此文件沒有使用任何字體。", "正在啟用 {n} 個字體…", "Typeshelf 會先詢問：請查看它的視窗。", "正在啟用 {n} 個字體…", "已啟用 {n} 個字體。", "已啟用 {n} 個字體。", "沒有啟用任何字體。", "找不到：{names}", "請重新開啟文件以查看它們。", "開啟文件時自動啟用", "在 Google Fonts 上尋找缺少的字體", "Typeshelf 結束後仍保持啟用", "必須開啟 Typeshelf 才能啟用字體。", "取消", "請先選取一些文字。"],
 };
-var french = /^fr/i.test(String(NSLocale.preferredLanguages().firstObject() || ""));
+
+function pickLanguage() {
+  var tag = String(NSLocale.preferredLanguages().firstObject() || "en").toLowerCase().replace(/_/g, "-").split("-");
+  var lang = tag[0];
+  if (lang === "zh") return tag.slice(1).some(function (p) { return ["hant", "tw", "hk", "mo"].indexOf(p) >= 0; }) ? "zh-Hant" : "zh-Hans";
+  return TEXTS[lang] ? lang : "en";
+}
+var TABLE = {};
+(function () {
+  var lang = pickLanguage();
+  if (TEXTS[lang]) KEYS.forEach(function (key, i) { TABLE[key] = TEXTS[lang][i]; });
+})();
 
 function t(text, vars) {
-  var out = (french && FR[text]) || text;
+  var out = TABLE[text] || text;
   Object.keys(vars || {}).forEach(function (key) {
     out = out.split("{" + key + "}").join(String(vars[key]));
   });
