@@ -17,6 +17,7 @@ mod pointer;
 mod resfork;
 mod subsets;
 mod traits;
+mod type1;
 mod updates;
 mod versions;
 
@@ -299,7 +300,11 @@ fn import_with(
     let mut files = found.fonts;
     // Classic Mac files become plain font files, which are what the library then keeps.
     for classic in &found.classic {
-        let extracted = resfork::extract(classic, &state.data_dir.join("converted"));
+        let converted = state.data_dir.join("converted");
+        let mut extracted = resfork::extract(classic, &converted);
+        if extracted.is_empty() {
+            extracted = type1::convert(classic, &converted).into_iter().collect();
+        }
         if extracted.is_empty() {
             unsupported.push(classic.clone());
         }
@@ -1387,7 +1392,8 @@ fn sort_opened(paths: impl IntoIterator<Item = PathBuf>) -> (Vec<String>, Vec<St
         let text = path.to_string_lossy().into_owned();
         if library::manifest::is_library_path(&path) {
             libraries.push(text);
-        } else if path.is_dir() || fonts::is_font_file(&path) || resfork::has_classic_extension(&path) {
+        } else if path.is_dir() || fonts::is_font_file(&path) || resfork::has_classic_extension(&path) || type1::has_type1_extension(&path)
+        {
             imports.push(text);
         }
     }
@@ -1901,6 +1907,27 @@ mod tests {
         assert!(summary.imported >= 1 && summary.unsupported.is_empty() && summary.failures.is_empty(), "{summary:?}");
         let faces = current(&state).lock().faces().unwrap();
         assert!(faces.iter().all(|f| f.path.contains("converted")), "{:?}", faces.iter().map(|f| &f.path).collect::<Vec<_>>());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// A Type 1 font is imported through the OpenType file made from it; its metrics files are left out of the count.
+    #[test]
+    fn import_converts_a_type1_font() {
+        let root = temp_root("type1");
+        let state = AppState::for_tests(&root);
+        let folder = root.join("Old");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("Sans.pfb"), type1::tests::sample_pfb()).unwrap();
+        fs::write(folder.join("Sans.pfm"), b"metrics").unwrap();
+        fs::write(folder.join("Sans.afm"), b"metrics").unwrap();
+        let summary = import_with(&state, vec![folder.to_string_lossy().into_owned()], false, formats::Preference::Any, true).unwrap();
+        assert!(summary.imported >= 1 && summary.unsupported.is_empty() && summary.failures.is_empty(), "{summary:?}");
+        let faces = current(&state).lock().faces().unwrap();
+        assert!(
+            faces.iter().any(|f| f.family == "Test Sans" && f.path.contains("converted") && f.path.ends_with(".otf")),
+            "{:?}",
+            faces.iter().map(|f| (&f.family, &f.path)).collect::<Vec<_>>()
+        );
         let _ = fs::remove_dir_all(root);
     }
 

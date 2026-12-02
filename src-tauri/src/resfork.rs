@@ -76,7 +76,12 @@ fn read_capped(path: &Path) -> Option<Vec<u8>> {
 /// The resources of a file, wherever it keeps them: in its data fork (`.dfont`), in its resource
 /// fork (a suitcase on macOS) or in the `._name` file beside it (a suitcase copied by another system).
 pub fn read(path: &Path) -> Vec<Resource> {
-    let has_fonts = |found: &Vec<Resource>| found.iter().any(is_sfnt);
+    read_where(path, is_sfnt)
+}
+
+/// The resources of a file, provided some of them satisfy `wanted` (the first place that has some is used).
+pub fn read_where(path: &Path, wanted: fn(&Resource) -> bool) -> Vec<Resource> {
+    let has_fonts = |found: &Vec<Resource>| found.iter().any(wanted);
     let from_data = read_capped(path).and_then(|d| parse(&d)).filter(has_fonts);
     let from_fork = || read_capped(&path.join("..namedfork").join("rsrc")).and_then(|d| parse(&d)).filter(has_fonts);
     let from_double = || {
@@ -101,8 +106,15 @@ pub fn is_extensionless_suitcase(path: &Path) -> bool {
     path.extension().is_none() && read(path).iter().any(is_sfnt)
 }
 
+/// The `POST` resources of a Type 1 font of the Mac (`LWFN`), in order: its PostScript, cut into segments.
+pub fn post_segments(path: &Path) -> Vec<Resource> {
+    let mut found: Vec<Resource> = read_where(path, |r| &r.kind == b"POST").into_iter().filter(|r| &r.kind == b"POST").collect();
+    found.sort_by_key(|r| r.id);
+    found
+}
+
 /// A name for the folder of a file's fonts: the same file gives the same folder, an edited one another.
-fn folder_name(path: &Path) -> String {
+pub fn folder_name(path: &Path) -> String {
     let modified = fs::metadata(path)
         .and_then(|m| m.modified())
         .ok()
@@ -145,9 +157,7 @@ pub fn extract(path: &Path, into: &Path) -> Vec<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
+pub(crate) mod fixtures {
     /// A resource fork holding `resources` (kind, id, data), laid out as the format says.
     pub fn fork(resources: &[(&[u8; 4], i16, &[u8])]) -> Vec<u8> {
         let mut data = Vec::new();
@@ -196,6 +206,12 @@ mod tests {
         out.extend(&map);
         out
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixtures::fork;
+    use super::*;
 
     fn sfnt(tag: &[u8; 4]) -> Vec<u8> {
         let mut data = tag.to_vec();
