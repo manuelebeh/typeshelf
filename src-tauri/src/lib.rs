@@ -16,6 +16,7 @@ mod model;
 mod plugin_api;
 mod plugin_install;
 mod pointer;
+mod policy;
 mod resfork;
 mod subsets;
 mod traits;
@@ -1062,6 +1063,7 @@ fn google_cache(state: &AppState) -> PathBuf {
 
 #[tauri::command]
 async fn google_catalog(app: AppHandle, refresh: bool) -> CmdResult<google::GoogleCatalog> {
+    google_allowed()?;
     tauri::async_runtime::spawn_blocking(move || google::catalog(&google_cache(&app.state::<AppState>()), refresh, now()))
         .await
         .map_err(|e| e.to_string())?
@@ -1077,6 +1079,7 @@ struct GoogleDownload {
 /// Downloads a Google Fonts family into the library folder and imports it.
 #[tauri::command]
 async fn google_download(app: AppHandle, family: String) -> CmdResult<GoogleDownload> {
+    google_allowed()?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let catalog = google::catalog(&google_cache(&state), false, now())?;
@@ -1123,6 +1126,7 @@ struct GoogleUpdate {
 /// with their favourites, collections and tags, and what was active is activated again.
 #[tauri::command]
 async fn google_update(app: AppHandle, family: String) -> CmdResult<GoogleUpdate> {
+    google_allowed()?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let catalog = google::catalog(&google_cache(&state), false, now())?;
@@ -1312,7 +1316,8 @@ async fn document_activate(app: AppHandle, client: String, document: Option<Stri
 /// The preferred format ("any", "otf" or "ttf") and whether web fonts are kept out.
 #[tauri::command]
 fn font_preferences(format: String, block_web: bool) {
-    formats::configure(&format, block_web);
+    let format = policy::all().get("fontFormat").cloned().unwrap_or(format);
+    formats::configure(&format, policy::flag_or("blockWebFonts", block_web));
 }
 
 #[tauri::command]
@@ -1322,6 +1327,12 @@ fn plugin_api_status() -> plugin_api::ApiStatus {
 
 #[tauri::command]
 fn plugin_api_config(enabled: bool, google: bool, family: bool, ask: bool) -> plugin_api::ApiStatus {
+    let (enabled, google, family, ask) = (
+        policy::flag_or("plugins", enabled),
+        policy::flag_or("pluginsGoogle", google),
+        policy::flag_or("pluginsFamily", family),
+        policy::flag_or("pluginsAsk", ask),
+    );
     plugin_api::configure(enabled, google, family, ask)
 }
 
@@ -1407,8 +1418,19 @@ async fn plugins_list(app: AppHandle) -> CmdResult<Vec<plugin_install::PluginSta
         .map_err(|e| e.to_string())?
 }
 
+/// Google Fonts is turned off by the organisation.
+fn google_allowed() -> CmdResult<()> {
+    if policy::flag("google") == Some(false) {
+        return Err("Google Fonts is turned off by your organization".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn plugin_install(app: AppHandle, id: String) -> CmdResult<plugin_install::InstallOutcome> {
+    if policy::flag("pluginInstall") == Some(false) {
+        return Err("Installing plugins is turned off by your organization".into());
+    }
     tauri::async_runtime::spawn_blocking(move || plugin_install::install(&plugin_env(&app)?, &id)).await.map_err(|e| e.to_string())?
 }
 
@@ -1529,6 +1551,7 @@ pub fn run() {
             tray::autostart_get,
             tray::autostart_set,
             migrate_from::migration_sources,
+            policy::managed_settings,
             load_library,
             system_fonts,
             insights,

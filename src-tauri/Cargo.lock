@@ -4997,6 +4997,7 @@ version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "core-foundation 0.10.1",
+ "core-foundation-sys",
  "gethostname",
  "memmap2",
  "rusqlite",

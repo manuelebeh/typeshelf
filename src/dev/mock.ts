@@ -375,6 +375,8 @@ const commands: Record<string, (a: any) => unknown> = {
     { id: "fontexplorer", name: "FontExplorer X", path: "/Users/demo/Library/Application Support/FontExplorer X", fonts: 50000, more: true },
   ],
   global_shortcut_set: () => null,
+  // ?managed=1 shows a few settings as an organisation would impose them.
+  managed_settings: () => (new URLSearchParams(location.search).get("managed") ? { google: "false", fontFormat: "otf", updateCheck: "false" } : {}),
   hosts_status: () => demoHosts,
   hosts_config: ({ enabled }: { enabled: string[] }) => demoHosts.map((h) => ({ ...h, enabled: enabled.includes(h.name) })),
   plugin_install: ({ id }: { id: string }) => {

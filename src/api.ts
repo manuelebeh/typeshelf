@@ -498,6 +498,8 @@ export const api = {
   /** The key combination that brings Typeshelf forward from any application; `null` turns it off. */
   globalShortcutSet: (accelerator: string | null) => invoke<void>("global_shortcut_set", { accelerator }),
   /** Applications Typeshelf scripts itself (macOS): Pages, Keynote, Word… */
+  /** Settings imposed by the organisation (configuration profile, policy registry key or file), by name. */
+  managedSettings: () => invoke<Record<string, string>>("managed_settings"),
   hostsStatus: () => invoke<HostState[]>("hosts_status"),
   hostsConfig: (enabled: string[]) => invoke<HostState[]>("hosts_config", { enabled }),
   pluginsList: () => invoke<PluginInstallState[]>("plugins_list"),

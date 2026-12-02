@@ -309,7 +309,11 @@ const isSystemFace = (f: Face) => f.id.startsWith("sys-");
 /** A font in the folder where Creative Cloud keeps the fonts it synchronises. */
 const isAdobePath = (path: string) => /[\\/]coresync[\\/]plugins[\\/]livetype/i.test(path);
 
+/** Settings an organisation imposes (read at start): they win over what is stored, and cannot be changed. */
+let managed: Record<string, string> = {};
+
 function stored(key: string, fallback: string): string {
+  if (key in managed) return managed[key];
   try {
     return localStorage.getItem(key) ?? fallback;
   } catch {
@@ -317,6 +321,7 @@ function stored(key: string, fallback: string): string {
   }
 }
 function store(key: string, value: string) {
+  if (key in managed) return;
   try {
     localStorage.setItem(key, value);
   } catch {
@@ -1149,6 +1154,35 @@ function pluginBadge(id: string): string {
   return "";
 }
 
+/** The fields of the settings an organisation imposes: shown as they are, and locked. */
+const MANAGED_FIELDS: Record<string, string> = {
+  updateCheck: "#setting-updates",
+  google: "#setting-google",
+  googleCjk: "#setting-google-cjk",
+  plugins: "#setting-plugins",
+  pluginsGoogle: "#setting-plugins-google",
+  pluginsFamily: "#setting-plugins-family",
+  pluginsAsk: "#setting-plugins-ask",
+  copyOnImport: "#setting-copy",
+  folderCollections: "#setting-folders",
+  blockWebFonts: "#setting-block-web",
+  fontFormat: "#setting-font-format",
+  language: "#setting-language",
+  trayKeep: "#setting-tray",
+};
+
+function markManaged() {
+  const any = Object.keys(managed).length > 0;
+  $("#managed-note").hidden = !any;
+  for (const [key, selector] of Object.entries(MANAGED_FIELDS)) {
+    if (!(key in managed)) continue;
+    const field = document.querySelector<HTMLInputElement | HTMLSelectElement>(selector);
+    if (!field) continue;
+    field.disabled = true;
+    field.title = t("Managed by your organization");
+  }
+}
+
 async function renderPluginList() {
   const list = document.querySelector<HTMLElement>("#plugin-list");
   if (!list) return;
@@ -1170,7 +1204,7 @@ async function renderPluginList() {
         p.state === "installed" ? t("Installed") : p.state === "outdated" ? t("Update available") : t("Not installed");
       const details = [t(pluginMenus[p.id] ?? "")];
       if (!p.appFound && p.state === "absent") details.push(t("{name} not found on this computer", { name: p.name }));
-      const install = p.state === "installed" ? "" : `<button type="button" data-plugin-install="${p.id}">${esc(p.state === "outdated" ? t("Install update") : t("Install"))}</button>`;
+      const install = p.state === "installed" ? "" : `<button type="button" data-plugin-install="${p.id}"${managed.pluginInstall === "false" ? ` disabled title="${esc(t("Managed by your organization"))}"` : ""}>${esc(p.state === "outdated" ? t("Install update") : t("Install"))}</button>`;
       const remove = p.state === "absent" ? "" : `<button type="button" data-plugin-remove="${p.id}">${esc(t("Remove"))}</button>`;
       return `<div class="plugin-item">
         ${pluginBadge(p.id)}
@@ -5287,6 +5321,7 @@ function wire() {
       : t("Off");
     $<HTMLInputElement>("#setting-plugins-ask").checked = settings.pluginsAsk;
     $<HTMLInputElement>("#setting-plugins-ask").disabled = !settings.plugins;
+    markManaged();
     api.pluginApiStatus().then(showPluginStatus, () => showPluginStatus(null));
     renderPluginList();
     configureHosts();
@@ -5770,6 +5805,7 @@ async function importDialog(directory = false) {
 async function start() {
   // `npm run dev` opened in a plain browser: use demo data instead of the Rust backend.
   if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) await import("./dev/mock");
+  managed = await api.managedSettings().catch(() => ({}));
   applyTheme();
   applyLanguage();
   state.previewText = settings.previewText;

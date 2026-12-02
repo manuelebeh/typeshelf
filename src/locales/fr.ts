@@ -769,6 +769,8 @@ export const fr: Record<string, string> = {
   "Keyboard": "Clavier",
   "Bring Typeshelf forward from any application": "Ramener Typeshelf au premier plan depuis n'importe quelle application",
   "Click, then press the new keys": "Cliquez, puis appuyez sur les nouvelles touches",
+  "Managed by your organization": "Géré par votre organisation",
+  "Some settings are managed by your organization.": "Certains réglages sont gérés par votre organisation.",
   "Ask before activating when a document opens": "Demander avant d'activer à l'ouverture d'un document",
   "Auto-activated": "Activées automatiquement",
   "Activate the whole family when a document asks for one style": "Activer toute la famille quand un document demande un seul style",
