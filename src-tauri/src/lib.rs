@@ -14,6 +14,7 @@ mod model;
 mod plugin_api;
 mod plugin_install;
 mod pointer;
+mod resfork;
 mod subsets;
 mod traits;
 mod updates;
@@ -291,11 +292,25 @@ fn import_with(
 
     // Parsed in parallel; what is kept and copied is still decided file after file.
     let found = fonts::find_files(&inputs, folders);
-    summary.unsupported = found.unsupported.iter().map(|f| file_name(f)).collect();
-    let folder_of = found.folders;
+    let mut unsupported = found.unsupported;
+    let mut folder_of = found.folders;
     // The fonts of each folder, to put in its collection afterwards.
     let mut placed: Vec<(Vec<String>, Vec<String>)> = Vec::new();
     let mut files = found.fonts;
+    // Classic Mac files become plain font files, which are what the library then keeps.
+    for classic in &found.classic {
+        let extracted = resfork::extract(classic, &state.data_dir.join("converted"));
+        if extracted.is_empty() {
+            unsupported.push(classic.clone());
+        }
+        for font in extracted {
+            if let Some(folder) = folder_of.get(classic).cloned() {
+                folder_of.insert(font.clone(), folder);
+            }
+            files.push(font);
+        }
+    }
+    summary.unsupported = unsupported.iter().map(|f| file_name(f)).collect();
     // Copies in the preferred format go first: of two files of one version, the first is kept.
     files.sort_by_key(|f| std::cmp::Reverse(formats::rank(f, preference)));
     let scans = fonts::parallel_map(&files, |file| fonts::scan(file, added_at));
@@ -1394,7 +1409,7 @@ fn sort_opened(paths: impl IntoIterator<Item = PathBuf>) -> (Vec<String>, Vec<St
         let text = path.to_string_lossy().into_owned();
         if library::manifest::is_library_path(&path) {
             libraries.push(text);
-        } else if path.is_dir() || fonts::is_font_file(&path) {
+        } else if path.is_dir() || fonts::is_font_file(&path) || resfork::has_classic_extension(&path) {
             imports.push(text);
         }
     }
@@ -1890,6 +1905,27 @@ mod tests {
             ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
         ];
         pairs.iter().map(|(a, b)| (PathBuf::from(a), PathBuf::from(b))).find(|(a, b)| a.exists() && b.exists())
+    }
+
+    /// A `.dfont` is imported through the plain font files cut out of it.
+    #[test]
+    fn import_reads_a_dfont() {
+        let real = Path::new(
+            "/System/Library/PrivateFrameworks/FontServices.framework/Versions/A/Resources/Fonts/ApplicationSupport/GenevaCY.dfont",
+        );
+        if !real.exists() {
+            return;
+        }
+        let root = temp_root("dfont");
+        let state = AppState::for_tests(&root);
+        let folder = root.join("Classic");
+        fs::create_dir_all(&folder).unwrap();
+        fs::copy(real, folder.join("Geneva.dfont")).unwrap();
+        let summary = import_with(&state, vec![folder.to_string_lossy().into_owned()], false, formats::Preference::Any, true).unwrap();
+        assert!(summary.imported >= 1 && summary.unsupported.is_empty() && summary.failures.is_empty(), "{summary:?}");
+        let faces = current(&state).lock().faces().unwrap();
+        assert!(faces.iter().all(|f| f.path.contains("converted")), "{:?}", faces.iter().map(|f| &f.path).collect::<Vec<_>>());
+        let _ = fs::remove_dir_all(root);
     }
 
     /// Each folder imported becomes a collection, nested like the folders; formats not read are counted.
