@@ -10,7 +10,10 @@ use windows_sys::Win32::Graphics::Gdi::{
     AddFontResourceExW, EnumFontFamiliesExW, GetDC, ReleaseDC, RemoveFontResourceExW, DEFAULT_CHARSET, ENUMLOGFONTEXW, LOGFONTW,
     TEXTMETRICW,
 };
-use windows_sys::Win32::System::Registry::{RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegDeleteKeyValueW, RegEnumValueW, RegOpenKeyExW, RegSetKeyValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
+    REG_SZ,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_FONTCHANGE};
 
 /// Per-user font registrations (Windows 10 1809+) are read from this key at logon.
@@ -63,6 +66,52 @@ pub fn deactivate(path: &Path, previous: Scope) -> Result<(), String> {
         unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) };
     }
     Ok(())
+}
+
+/// Every font file the font keys of the registry point at with a full path: what other font managers
+/// register. (The ones of Windows itself are relative to its Fonts folder.)
+pub fn registered_files() -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        unsafe {
+            let mut key: HKEY = std::ptr::null_mut();
+            if RegOpenKeyExW(hive, wide(FONTS_KEY).as_ptr(), 0, KEY_READ, &mut key) != ERROR_SUCCESS {
+                continue;
+            }
+            let mut index = 0;
+            loop {
+                let mut name = [0u16; 512];
+                let mut name_len = name.len() as u32;
+                let mut data = [0u16; 1024];
+                let mut data_len = (data.len() * 2) as u32;
+                let mut kind = 0u32;
+                let status = RegEnumValueW(
+                    key,
+                    index,
+                    name.as_mut_ptr(),
+                    &mut name_len,
+                    std::ptr::null(),
+                    &mut kind,
+                    data.as_mut_ptr().cast(),
+                    &mut data_len,
+                );
+                index += 1;
+                if status == ERROR_SUCCESS {
+                    if kind == REG_SZ {
+                        let value = utf16(&data[..(data_len as usize / 2).min(data.len())]);
+                        let path = std::path::PathBuf::from(value.trim_end_matches('\0'));
+                        if path.is_absolute() {
+                            files.push(path);
+                        }
+                    }
+                } else if status != windows_sys::Win32::Foundation::ERROR_MORE_DATA {
+                    break;
+                }
+            }
+            RegCloseKey(key);
+        }
+    }
+    files
 }
 
 pub fn finish_batch() {

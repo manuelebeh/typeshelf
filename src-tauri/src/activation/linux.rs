@@ -70,6 +70,12 @@ pub fn system_scope(_path: &Path) -> Option<Scope> {
     None
 }
 
+/// Every font file fontconfig knows, wherever it is.
+pub fn registered_files() -> Vec<PathBuf> {
+    let Ok(output) = Command::new("fc-list").args(["--format", "%{file}\\n"]).output() else { return Vec::new() };
+    String::from_utf8_lossy(&output.stdout).lines().map(|l| PathBuf::from(l.trim())).filter(|p| p.is_absolute()).collect()
+}
+
 /// PostScript names fontconfig knows, kept a few seconds: a plugin asks for many names at once.
 static KNOWN: Mutex<Option<(Instant, HashSet<String>)>> = Mutex::new(None);
 

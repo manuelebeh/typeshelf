@@ -838,6 +838,40 @@ fn write_note(state: &AppState, family: String, note: &str) -> CmdResult<()> {
     session.commit(vec![Op::FamilyNote { family, note: note.into() }])
 }
 
+/// Puts several families under one name. Only the library's record changes, never a font file; the notes
+/// of the families merged are joined under the new name.
+#[tauri::command]
+fn merge_families(state: State<AppState>, families: Vec<String>, into: String) -> CmdResult<()> {
+    merge_families_in(&state, &families, &into)
+}
+
+fn merge_families_in(state: &AppState, families: &[String], into: &str) -> CmdResult<()> {
+    let into = required(into)?;
+    let library = current(state);
+    let mut session = library.lock();
+    if session.read_only() {
+        return Err("This library is view-only".into());
+    }
+    let ids: Vec<String> = session.faces_of_families(families)?.into_iter().filter(|f| f.family != into).map(|f| f.id).collect();
+    let mut ops = Vec::new();
+    if !ids.is_empty() {
+        ops.push(Op::FamilyRename { ids, family: into.clone() });
+    }
+    let notes = session.notes()?;
+    let mut parts: Vec<&str> = notes.get(&into).map(String::as_str).into_iter().collect();
+    let sources: BTreeSet<&String> = families.iter().filter(|f| **f != into && notes.contains_key(*f)).collect();
+    parts.extend(sources.iter().map(|f| notes[*f].as_str()));
+    if !sources.is_empty() {
+        let joined: String = parts.join("\n\n").chars().take(NOTE_LIMIT).collect();
+        ops.push(Op::FamilyNote { family: into.clone(), note: joined });
+        ops.extend(sources.into_iter().map(|f| Op::FamilyNote { family: f.clone(), note: String::new() }));
+    }
+    if ops.is_empty() {
+        return Ok(());
+    }
+    session.commit(ops)
+}
+
 #[tauri::command]
 fn create_collection(state: State<AppState>, name: String) -> CmdResult<String> {
     let name = required(&name)?;
@@ -1282,6 +1316,7 @@ pub fn run() {
             libraries::sync_library,
             set_starred,
             set_note,
+            merge_families,
             create_collection,
             rename_collection,
             move_collection,

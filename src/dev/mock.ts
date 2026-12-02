@@ -309,6 +309,13 @@ const insights = (): Insights => ({
   groups: duplicates,
   extraCopies: duplicates.reduce((sum, g) => sum + g.copies.length - 1, 0),
   extraBytes: duplicates.reduce((sum, g) => sum + g.copies.slice(1).reduce((s, c) => s + c.fileSize, 0), 0),
+  others: [
+    { path: "/Users/demo/Library/Application Support/Adobe/CoreSync/plugins/livetype/.r/.1.otf", family: "Acumin Pro", style: "Regular", psName: "AcuminPro-Regular", source: "Adobe Fonts" },
+    { path: "/Users/demo/Library/Application Support/Adobe/CoreSync/plugins/livetype/.r/.2.otf", family: "Acumin Pro", style: "Bold", psName: "AcuminPro-Bold", source: "Adobe Fonts" },
+    { path: "/Volumes/Studio/Fonts/Brand.otf", family: "Brand Sans", style: "Regular", psName: "BrandSans-Regular", source: "Other" },
+  ],
+  auto: { fonts: 14, events: 31, total: 52 },
+  merges: [{ suggested: "Inter", families: [{ name: "Inter", styles: 4 }, { name: "Inter Bold", styles: 1 }] }],
 });
 
 // The commands below keep working on one set of data: switching swaps what load_library answers.
@@ -326,6 +333,7 @@ const show = (id: string) => libraries.forEach((l) => (l.current = l.id === id))
 
 const commands: Record<string, (a: any) => unknown> = {
   insights,
+  merge_families: () => undefined,
   trash_copies: ({ paths }: { paths: string[] }) => {
     duplicates = duplicates
       .map((g) => ({ ...g, copies: g.copies.filter((c) => !paths.includes(c.path)) }))

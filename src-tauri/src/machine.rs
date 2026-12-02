@@ -89,7 +89,6 @@ pub struct UsageRow {
 /// How often documents had fonts turned on for them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)] // read by Insights in a later change
 pub struct AutoCount {
     /// Distinct fonts, over the period.
     pub fonts: usize,
@@ -270,7 +269,6 @@ impl MachineDb {
     }
 
     /// The fonts turned on for documents since `since`.
-    #[allow(dead_code)] // read by Insights in a later change
     pub fn auto_count(&self, since: i64) -> R<AutoCount> {
         let count = |sql: &str, args: &[i64]| -> R<usize> {
             self.conn.query_row(sql, rusqlite::params_from_iter(args), |r| r.get::<_, i64>(0)).map(|n| n as usize).map_err(err)

@@ -2,9 +2,10 @@
 //! only way to remove the extra ones. Nothing is deleted unless the interface asks for it.
 
 use crate::library::journal::Op;
+use crate::machine::AutoCount;
 use crate::model::{every_copy, Face, Scope};
 use crate::versions::{self, Fit};
-use crate::{activation, current, fonts, invalidate_system, machine, system_scan, AppState};
+use crate::{activation, current, fonts, invalidate_system, machine, now, system_scan, AppState};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -89,13 +90,205 @@ pub struct Insights {
     pub extra_copies: usize,
     /// Approximate space taken by the files beyond the largest copy of each font.
     pub extra_bytes: u64,
+    /// Fonts that other applications activated: Typeshelf does not manage them.
+    pub others: Vec<OtherFont>,
+    /// How often, lately, documents had fonts turned on for them.
+    pub auto: AutoCount,
+    /// Families of the library that look like pieces of a single one.
+    pub merges: Vec<MergeGroup>,
 }
+
+/// A font that something else than Typeshelf activated.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherFont {
+    pub path: String,
+    pub family: String,
+    pub style: String,
+    pub ps_name: String,
+    /// Which application it seems to come from, from where the file is.
+    pub source: String,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeFamily {
+    pub name: String,
+    pub styles: usize,
+}
+
+/// Families that probably are one: "Inter" and "Inter Bold", "Helvetica Neue" and "HelveticaNeue".
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeGroup {
+    /// The name that suits best, to start from.
+    pub suggested: String,
+    pub families: Vec<MergeFamily>,
+}
+
+/// How far back the count of automatic activations goes.
+const AUTO_DAYS: i64 = 30;
+/// A folder of fonts activated by others can be huge: only this many files are read.
+const MAX_OTHERS: usize = 3000;
+const MAX_MERGES: usize = 200;
 
 pub fn collect(state: &AppState, roots: &Roots) -> Result<Insights, String> {
     let scan = system_scan(state);
     let library = current(state).lock().faces()?;
-    let activation = machine(state).activation()?;
-    Ok(compute(&library, &activation, &scan.all, roots))
+    let (activation, ours, auto) = {
+        let machine = machine(state);
+        let activation = machine.activation()?;
+        let mut ours: HashSet<String> = activation.keys().cloned().collect();
+        ours.extend(machine.extracted_all()?.into_iter().map(|(file, ..)| file));
+        (activation, ours, machine.auto_count(now() - AUTO_DAYS * 86400)?)
+    };
+    let mut found = compute(&library, &activation, &scan.all, roots);
+    found.others = read_others(activation::activated_by_others(&ours));
+    found.auto = auto;
+    Ok(found)
+}
+
+/// What the files are, grouped by the application they seem to come from.
+fn read_others(files: Vec<PathBuf>) -> Vec<OtherFont> {
+    let files: Vec<PathBuf> = files.into_iter().take(MAX_OTHERS).collect();
+    let mut others: Vec<OtherFont> = fonts::parallel_map(&files, |file| fonts::scan(file, 0).unwrap_or_default())
+        .into_iter()
+        .zip(&files)
+        .flat_map(|(faces, file)| {
+            let source = source_of(file);
+            faces.into_iter().filter(|f| !f.family.starts_with('.')).map(move |f| OtherFont {
+                path: f.path,
+                family: f.family,
+                style: f.style,
+                ps_name: f.ps_name,
+                source: source.to_string(),
+            })
+        })
+        .collect();
+    others.sort_by_cached_key(|f| (f.source.clone(), f.family.to_lowercase(), f.style.to_lowercase()));
+    others
+}
+
+/// The application a font folder belongs to, as far as its name tells.
+fn source_of(path: &Path) -> &'static str {
+    let text = path.to_string_lossy().replace('\\', "/").to_lowercase();
+    const KNOWN: &[(&str, &str)] = &[
+        ("coresync", "Adobe Fonts"),
+        ("typekit", "Adobe Fonts"),
+        ("/adobe/", "Adobe"),
+        ("rightfont", "RightFont"),
+        ("extensis", "Extensis"),
+        ("suitcase", "Extensis"),
+        ("fontexplorer", "FontExplorer X"),
+        ("fontbase", "FontBase"),
+        ("typeface", "Typeface"),
+        ("monotype", "Monotype"),
+        ("fontagent", "FontAgent"),
+    ];
+    KNOWN.iter().find(|(part, _)| text.contains(part)).map_or("Other", |(_, name)| name)
+}
+
+/// Words that name a weight or a slope: a family called "Inter Bold" is probably a piece of "Inter".
+const STYLE_WORDS: &[&str] = &[
+    "regular",
+    "book",
+    "roman",
+    "normal",
+    "italic",
+    "oblique",
+    "bold",
+    "semibold",
+    "demibold",
+    "extrabold",
+    "ultrabold",
+    "light",
+    "extralight",
+    "ultralight",
+    "thin",
+    "hairline",
+    "medium",
+    "black",
+    "heavy",
+];
+
+/// "Inter Bold" → "inter", "Helvetica Neue" → "helveticaneue".
+fn family_key(name: &str) -> String {
+    let mut words: Vec<String> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
+    while words.len() > 1 && words.last().is_some_and(|w| STYLE_WORDS.contains(&w.as_str())) {
+        words.pop();
+    }
+    words.concat()
+}
+
+/// Families of the library to merge: the same name once spaces and weights are left out, or styles whose
+/// PostScript names start alike ("Inter-Bold" is a style of "Inter"). System fonts are left to the system.
+fn merge_candidates(library: &[Face]) -> Vec<MergeGroup> {
+    let mut styles: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut keys: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for face in library.iter().filter(|f| !f.family.starts_with('.')) {
+        styles.entry(&face.family).or_default().insert(&face.ps_name);
+        let entry = keys.entry(&face.family).or_default();
+        entry.insert(family_key(&face.family));
+        entry.insert(family_key(face.ps_name.split('-').next().unwrap_or(&face.ps_name)));
+    }
+    // Families joined by a key they share.
+    let names: Vec<&str> = styles.keys().copied().collect();
+    let mut parent: Vec<usize> = (0..names.len()).collect();
+    fn root(parent: &mut [usize], i: usize) -> usize {
+        let p = parent[i];
+        if p == i {
+            return i;
+        }
+        let r = root(parent, p);
+        parent[i] = r;
+        r
+    }
+    let mut owner: HashMap<&str, usize> = HashMap::new();
+    for (i, name) in names.iter().enumerate() {
+        for key in keys[name].iter().filter(|k| k.chars().count() >= 3) {
+            match owner.get(key.as_str()) {
+                Some(&other) => {
+                    let (a, b) = (root(&mut parent, i), root(&mut parent, other));
+                    parent[a] = b;
+                }
+                None => {
+                    owner.insert(key, i);
+                }
+            }
+        }
+    }
+    let mut groups: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
+    for (i, name) in names.iter().enumerate() {
+        groups.entry(root(&mut parent, i)).or_default().push(name);
+    }
+    let mut merges: Vec<MergeGroup> = groups
+        .into_values()
+        .filter(|families| families.len() > 1)
+        .map(|families| {
+            // The plainest name: no weight in it, then the shortest, then the one with most styles, then the
+            // one with spaces ("Helvetica Neue" rather than "HelveticaNeue").
+            let suggested = families
+                .iter()
+                .min_by_key(|f| {
+                    let squeezed = f.replace(' ', "");
+                    (
+                        family_key(f) != squeezed.to_lowercase(),
+                        squeezed.len(),
+                        std::cmp::Reverse(styles[**f].len()),
+                        std::cmp::Reverse(f.len()),
+                    )
+                })
+                .map(|f| f.to_string())
+                .unwrap_or_default();
+            MergeGroup {
+                suggested,
+                families: families.iter().map(|f| MergeFamily { name: f.to_string(), styles: styles[f].len() }).collect(),
+            }
+        })
+        .collect();
+    merges.sort_by_cached_key(|g| g.suggested.to_lowercase());
+    merges.truncate(MAX_MERGES);
+    merges
 }
 
 pub fn compute(library: &[Face], activation: &HashMap<String, Scope>, system: &[Face], roots: &Roots) -> Insights {
@@ -112,6 +305,7 @@ pub fn compute(library: &[Face], activation: &HashMap<String, Scope>, system: &[
         .filter_map(|f| Some((fs::canonicalize(&f.path).ok()?, f.face_index)))
         .collect();
     let mut kept: HashSet<(&str, u32)> = HashSet::new();
+    let merges = merge_candidates(library);
     let library = every_copy(library);
     for face in library.iter().chain(system) {
         let real = canonical.entry(face.path.as_str()).or_insert_with(|| fs::canonicalize(&face.path).ok());
@@ -210,7 +404,7 @@ pub fn compute(library: &[Face], activation: &HashMap<String, Scope>, system: &[
         .collect();
     let extra_bytes = extra.values().sum();
 
-    Insights { faces, active_faces, groups, extra_copies, extra_bytes }
+    Insights { faces, active_faces, groups, extra_copies, extra_bytes, others: Vec::new(), auto: AutoCount::default(), merges }
 }
 
 /// Moves font files to the Trash with `remove`. Returns one message per file left in place.
@@ -395,6 +589,74 @@ mod tests {
             [(Location::Library, true), (Location::User, true)]
         );
         assert_eq!((found.groups[1].copies[1].location, found.groups[1].copies[1].trashable), (Location::System, false));
+    }
+
+    #[test]
+    fn finds_families_that_are_pieces_of_one() {
+        let sandbox = Sandbox::new();
+        let style = |family: &str, ps_name: &str| Face {
+            family: family.into(),
+            ps_name: ps_name.into(),
+            ..sandbox.face("library/x.ttf", ps_name, 1)
+        };
+        let library = [
+            style("Inter", "Inter-Regular"),
+            style("Inter", "Inter-Italic"),
+            style("Inter Bold", "Inter-Bold"),
+            style("Inter Display", "InterDisplay-Regular"),
+            style("Helvetica Neue", "HelveticaNeue"),
+            style("HelveticaNeue", "HelveticaNeue-Bold"),
+            style("Lora", "Lora-Regular"),
+            style("Lora", "Lora-Bold"),
+            style("A", "A-Regular"),
+            style("A Bold", "A-Bold"),
+        ];
+        let found = merge_candidates(&library);
+        let summary: Vec<(&str, Vec<&str>)> =
+            found.iter().map(|g| (g.suggested.as_str(), g.families.iter().map(|f| f.name.as_str()).collect())).collect();
+        // "Inter Display" is a family of its own; one-letter names are too short to tell.
+        assert_eq!(summary, [("Helvetica Neue", vec!["Helvetica Neue", "HelveticaNeue"]), ("Inter", vec!["Inter", "Inter Bold"])]);
+        assert_eq!(found[1].families.iter().map(|f| f.styles).collect::<Vec<_>>(), [2, 1]);
+        assert!(merge_candidates(&library[6..8]).is_empty());
+    }
+
+    #[test]
+    fn merging_renames_in_the_library_and_joins_the_notes() {
+        let sandbox = Sandbox::new();
+        let style = |family: &str, ps_name: &str| Face {
+            family: family.into(),
+            ps_name: ps_name.into(),
+            ..sandbox.face("library/x.ttf", ps_name, 1)
+        };
+        let (regular, bold, other) = (style("Inter", "Inter-Regular"), style("Inter Bold", "Inter-Bold"), style("Lora", "Lora-Regular"));
+        let state = AppState::for_tests(&sandbox.root.join("state"));
+        current(&state).lock().add_faces(&[regular.clone(), bold.clone(), other]).unwrap();
+        crate::write_note(&state, "Inter".into(), "For titles").unwrap();
+        crate::write_note(&state, "Inter Bold".into(), "Tight").unwrap();
+
+        let families = ["Inter".to_string(), "Inter Bold".to_string()];
+        crate::merge_families_in(&state, &families, "Inter").unwrap();
+        let session = current(&state);
+        let mut names: Vec<String> = session.lock().faces().unwrap().into_iter().map(|f| f.family).collect();
+        names.sort();
+        assert_eq!(names, ["Inter", "Inter", "Lora"]);
+        let notes = session.lock().notes().unwrap();
+        assert_eq!((notes["Inter"].as_str(), notes.contains_key("Inter Bold")), ("For titles\n\nTight", false));
+        // Their ids, with the favourites and collections they hold, are the same.
+        assert!(session.lock().face(&bold.id).unwrap().is_some());
+
+        // Merging again changes nothing, and the files were not touched.
+        crate::merge_families_in(&state, &families, "Inter").unwrap();
+        assert!(crate::merge_families_in(&state, &families, " ").is_err());
+        assert_eq!(fs::metadata(&bold.path).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn tells_where_fonts_activated_by_others_come_from() {
+        let source = |path: &str| source_of(Path::new(path));
+        assert_eq!(source("/Users/a/Library/Application Support/Adobe/CoreSync/plugins/livetype/.r/.1.otf"), "Adobe Fonts");
+        assert_eq!(source("C:\\Users\\a\\AppData\\Roaming\\RightFont\\x.otf"), "RightFont");
+        assert_eq!(source("/Volumes/Studio/Fonts/x.otf"), "Other");
     }
 
     #[test]
