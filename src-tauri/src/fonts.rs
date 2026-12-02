@@ -14,22 +14,59 @@ pub fn is_font_file(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).map(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())).unwrap_or(false)
 }
 
-/// Expands files and folders into a flat list of font files.
-pub fn font_files(paths: &[PathBuf]) -> Vec<PathBuf> {
-    let mut out = Vec::new();
+/// Other font formats, which Typeshelf does not read: an import counts them and leaves them alone.
+const UNSUPPORTED_EXTENSIONS: &[&str] = &["woff", "woff2", "eot", "pfb", "pfa", "pfm", "afm", "dfont", "fon", "fnt", "suit", "bdf", "pcf"];
+
+fn is_unsupported_font(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| UNSUPPORTED_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// What a set of files and folders holds.
+#[derive(Default)]
+pub struct Found {
+    pub fonts: Vec<PathBuf>,
+    /// Fonts of a format Typeshelf does not read.
+    pub unsupported: Vec<PathBuf>,
+    /// For each font found in a folder: the names of the folder and of the folders down to it.
+    pub folders: HashMap<PathBuf, Vec<String>>,
+}
+
+/// Expands files and folders into the font files they hold. With `track_folders`, says which folder
+/// each one came from.
+pub fn find_files(paths: &[PathBuf], track_folders: bool) -> Found {
+    let mut found = Found::default();
     for path in paths {
         if path.is_dir() {
+            let top = path.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.is_empty());
             for entry in walkdir::WalkDir::new(path).follow_links(true).into_iter().flatten() {
                 let hidden = entry.file_name().to_string_lossy().starts_with('.');
-                if entry.file_type().is_file() && !hidden && is_font_file(entry.path()) {
-                    out.push(entry.into_path());
+                if !entry.file_type().is_file() || hidden {
+                    continue;
+                }
+                if is_font_file(entry.path()) {
+                    if track_folders {
+                        let inside = entry.path().parent().and_then(|dir| dir.strip_prefix(path).ok());
+                        let mut names = vec![top.clone().unwrap_or_else(|| "Fonts".into())];
+                        names.extend(inside.into_iter().flat_map(|p| p.components()).map(|c| c.as_os_str().to_string_lossy().into_owned()));
+                        found.folders.insert(entry.path().to_path_buf(), names);
+                    }
+                    found.fonts.push(entry.into_path());
+                } else if is_unsupported_font(entry.path()) {
+                    found.unsupported.push(entry.into_path());
                 }
             }
         } else if is_font_file(path) {
-            out.push(path.clone());
+            found.fonts.push(path.clone());
+        } else if is_unsupported_font(path) {
+            found.unsupported.push(path.clone());
         }
     }
-    out
+    found
+}
+
+/// Expands files and folders into a flat list of font files.
+pub fn font_files(paths: &[PathBuf]) -> Vec<PathBuf> {
+    find_files(paths, false).fonts
 }
 
 /// Maps a font file read-only: system collections can weigh tens of megabytes and only

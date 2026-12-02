@@ -208,6 +208,10 @@ pub struct ImportSummary {
     /// Entries whose default copy now is the same version in the preferred format.
     pub switched: usize,
     pub failures: Vec<String>,
+    /// Fonts of a format Typeshelf does not read (WOFF, Type 1…), left out.
+    pub unsupported: Vec<String>,
+    /// Collections made from the folders imported.
+    pub collections: usize,
 }
 
 #[derive(Debug, Serialize)]
