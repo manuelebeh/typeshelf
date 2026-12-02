@@ -92,6 +92,7 @@ export const fr: Record<string, string> = {
   "{n} web fonts blocked": "{n} polices web bloquées",
   "{n} copy switched to the preferred format": "{n} copie passée au format préféré",
   "{n} copies switched to the preferred format": "{n} copies passées au format préféré",
+  "comes from a web cache or browser folder: web fonts are blocked (Settings › Library)": "vient d'un cache ou d'un dossier de navigateur : les polices web sont bloquées (Réglages › Bibliothèque)",
   "Formats": "Formats",
   "Preferred format": "Format préféré",
   "Any": "Indifférent",

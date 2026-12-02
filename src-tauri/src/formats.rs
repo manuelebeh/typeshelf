@@ -104,22 +104,49 @@ pub fn rank(path: &Path, preference: Preference) -> u8 {
     u8::from(format_of_file(path) == wanted)
 }
 
-/// Folders where browsers keep their caches and profiles, and where web fonts are kept.
+/// Folders where browsers keep their caches and profiles, and where web fonts are kept. They
+/// come from the layouts found on macOS (Chrome, Chromium, Edge, Brave, Arc, Vivaldi, Firefox,
+/// Zen, Safari) and those documented for Windows and Linux (including snap and flatpak).
 const WEB_FOLDERS: &[&str] = &[
+    // Chromium family: `User Data` on macOS (Arc) and Windows, `google-chrome` & co. on Linux.
+    "/user data/",
     "/google/chrome/",
+    "/google/chrome beta/",
+    "/google-chrome",
     "/chromium/",
-    "/mozilla/firefox/",
-    "/firefox/profiles/",
-    "/com.apple.safari/",
     "/microsoft edge/",
     "/microsoft/edge/",
+    "/microsoft-edge",
+    "/microsoft.microsoftedge",
     "/bravesoftware/",
     "/brave-browser/",
     "/opera software/",
+    "/opera stable/",
     "/vivaldi/",
+    "/com.google.chrome",
+    "/company.thebrowser.",
+    "/org.chromium.",
+    // Gecko family.
+    "/mozilla/firefox/",
+    "/.mozilla/",
+    "/.cache/mozilla/",
+    "/firefox/profiles/",
+    "/org.mozilla.firefox/",
+    "/snap/firefox/",
+    "/zen/profiles/",
     "/cache2/",
+    "/startupcache/",
+    // Safari and WebKit.
+    "/com.apple.safari",
+    "/library/safari/",
+    "/library/webkit/",
+    // Internet Explorer / legacy Edge caches.
+    "/inetcache/",
+    "/temporary internet files/",
+    // What the browsers and sites call them.
     "/code cache/",
     "/cachestorage/",
+    "/service worker/",
     "/webfonts/",
     "/web fonts/",
     "/web-fonts/",
@@ -140,7 +167,7 @@ pub fn is_web_path(path: &Path) -> bool {
 pub fn is_web_name(ps_name: &str, full_name: &str) -> bool {
     [ps_name, full_name].iter().any(|n| {
         let n = n.to_lowercase();
-        n.contains("webfont") || n.contains("web subset") || n.contains("websubset") || n.ends_with("-subset") || n.ends_with(" subset")
+        n.contains("webfont") || n.contains("web subset") || n.contains("websubset")
     })
 }
 
@@ -203,8 +230,39 @@ mod tests {
     }
 
     #[test]
+    fn real_browser_layouts_are_web_paths() {
+        for p in [
+            "/Users/a/Library/Application Support/Arc/User Data/Default/Cache/Cache_Data/f_1",
+            "/Users/a/Library/Application Support/Google/Chrome/Default/Service Worker/CacheStorage/x/1.ttf",
+            "/Users/a/Library/Caches/BraveSoftware/Brave-Browser/Default/Cache/f.ttf",
+            "/Users/a/Library/Caches/Microsoft Edge/Default/Cache/f.ttf",
+            "/Users/a/Library/Caches/Chromium/Default/Cache/f.ttf",
+            "/Users/a/Library/Caches/Firefox/Profiles/x.default/cache2/entries/A.ttf",
+            "/Users/a/Library/Caches/zen/Profiles/x.Default/cache2/entries/A.ttf",
+            "/Users/a/Library/Application Support/zen/Profiles/x/startupCache/a.ttf",
+            "/Users/a/Library/Caches/com.apple.Safari/WebKitCache/Version 17/Records/A.ttf",
+            "/Users/a/Library/Containers/com.apple.Safari/Data/Library/Caches/a.ttf",
+            "/Users/a/Library/Caches/company.thebrowser.Browser/a.ttf",
+            "/Users/a/Library/Application Support/Vivaldi/Default/Cache/a.ttf",
+            "/home/a/.cache/google-chrome/Default/Cache/Cache_Data/a.ttf",
+            "/home/a/.config/chromium/Default/Code Cache/js/a.ttf",
+            "/home/a/.mozilla/firefox/x.default/cache2/a.ttf",
+            "/home/a/.cache/mozilla/firefox/x.default/cache2/a.ttf",
+            "/home/a/snap/firefox/common/.cache/mozilla/a.ttf",
+            "/home/a/.var/app/org.mozilla.firefox/cache/a.ttf",
+            "C:\\Users\\a\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache\\a.ttf",
+            "C:\\Users\\a\\AppData\\Local\\BraveSoftware\\Brave-Browser\\User Data\\Default\\a.ttf",
+            "C:\\Users\\a\\AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\x\\cache2\\a.ttf",
+            "C:\\Users\\a\\AppData\\Local\\Microsoft\\Windows\\INetCache\\IE\\a.ttf",
+            "C:\\Users\\a\\AppData\\Local\\Opera Software\\Opera Stable\\Cache\\a.ttf",
+        ] {
+            assert!(is_web_path(Path::new(p)), "{p}");
+        }
+    }
+
+    #[test]
     fn web_subsets_are_told_by_name() {
-        assert!(is_web_name("Roboto-Subset", "Roboto Subset"));
+        assert!(!is_web_name("Roboto-Subset", "Roboto Subset"), "a plain subset is not a web font");
         assert!(is_web_name("Foo-Regular", "Foo Webfont"));
         assert!(!is_web_name("Roboto-Regular", "Roboto Regular"));
     }

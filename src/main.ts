@@ -987,6 +987,12 @@ function documentSummary(report: DocumentReport): string {
   return parts.join(" · ");
 }
 
+/** The backend words these in English: the web-font block is translated here. */
+const BLOCKED_REASON = "comes from a web cache or browser folder: web fonts are blocked (Settings › Library)";
+function localizeBlocked(message: string): string {
+  return message.includes(BLOCKED_REASON) ? message.replace(BLOCKED_REASON, t(BLOCKED_REASON)) : message;
+}
+
 function documentFontDetail(font: DocumentFont): string {
   if (font.state === "otherVersion") {
     return t("The document uses version {wanted}, this computer has {found}", {
@@ -994,7 +1000,7 @@ function documentFontDetail(font: DocumentFont): string {
       found: shortVersion(font.version),
     });
   }
-  if (font.state === "error") return font.message ?? "";
+  if (font.state === "error") return localizeBlocked(font.message ?? "");
   const parts = [];
   if (font.state === "activated") parts.push(font.source === "google" ? "Google Fonts" : t("From the library"));
   if (font.replaced) parts.push(t("replaces version {version}", { version: shortVersion(font.replaced) }));
@@ -3574,7 +3580,7 @@ function toast(message: string, error = false, duration = error ? 6000 : 3000) {
     [READ_ONLY_ERROR]: t("This library is view-only"),
     [UNREACHABLE_ERROR]: t("This library cannot be reached"),
   };
-  el.textContent = known[message] ?? message;
+  el.textContent = known[message] ?? localizeBlocked(message);
   el.classList.toggle("error", error);
   el.hidden = false;
   clearTimeout(toastTimer);

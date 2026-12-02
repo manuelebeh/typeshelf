@@ -1271,7 +1271,7 @@ mod tests {
     #[test]
     fn web_fonts_are_kept_out_by_path_or_by_name() {
         let cache = face(Path::new("/u/Library/Caches/Google/Chrome/Default/f.ttf"), "A-Regular", "1.0");
-        let subset = face(Path::new("/u/Fonts/A.ttf"), "A-Subset", "1.0");
+        let subset = face(Path::new("/u/Fonts/A.ttf"), "A-Webfont", "1.0");
         let fine = face(Path::new("/u/Fonts/B.ttf"), "B-Regular", "1.0");
         let library = [cache.clone(), subset.clone(), fine.clone()];
         assert!(is_blocked_path(&cache.path, &library));
