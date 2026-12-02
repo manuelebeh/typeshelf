@@ -8,6 +8,8 @@
     <HostList>
       <!-- InDesign 2019 (14) and later. IDSN is InDesign, not InDesign Server. -->
       <Host Name="IDSN" Version="[14.0,99.9]" />
+      <!-- InCopy loads the same panel. -->
+      <Host Name="AICY" Version="[14.0,99.9]" />
     </HostList>
     <LocaleList>
       <Locale Code="All" />

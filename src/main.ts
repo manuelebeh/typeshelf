@@ -1073,6 +1073,7 @@ function pluginBadge(id: string): string {
     illustrator: ["Ai", "#330000", "#ff9a00"],
     "after-effects": ["Ae", "#00005b", "#9999ff"],
     indesign: ["Id", "#49021f", "#ff3366"],
+    incopy: ["Ic", "#2b0a35", "#e07bff"],
   };
   const m = mono[id];
   if (m) return `<span class="plugin-badge" style="background:${m[1]};color:${m[2]};border-color:${m[2]}" aria-hidden="true">${m[0]}</span>`;

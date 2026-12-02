@@ -4,7 +4,7 @@ Panels that, when a document opens, list the fonts it uses and ask Typeshelf to 
 missing ones: from the library, or downloaded from Google Fonts when the family exists there.
 Typeshelf must be running.
 
-The Photoshop, Illustrator, After Effects and Sketch plugins also work the other way round, from
+The Photoshop, Illustrator, After Effects, InDesign, InCopy and Sketch plugins also work the other way round, from
 Typeshelf:
 
 - **Apply a font**: right-click a family or a style in Typeshelf, *Apply in Photoshop*. The font is
@@ -26,7 +26,9 @@ Typeshelf:
 Photoshop applies to whole text layers (the ones selected in the Layers panel), even while editing a
 few characters. Illustrator applies to the highlighted range, or to the whole of each selected text
 object. After Effects applies to the text layers selected in the active composition (every Source
-Text keyframe of each), Sketch to the selected text layers. InDesign and Figma do not offer this yet.
+Text keyframe of each), Sketch to the selected text layers. InDesign and InCopy apply to the highlighted
+text, or to the text of each selected text frame, as one step of the history; their preview shows the
+text alone (no picture of the page behind it). Figma does not offer this yet.
 
 ## Fonts of a document
 
@@ -49,7 +51,7 @@ The panels follow the system language (English, or French on a French system).
 | `photoshop/`     | Photoshop 2023 (24.2) and later   | UXP (manifest v5)             |
 | `illustrator/`   | Illustrator 2021 (25) and later   | CEP + ExtendScript            |
 | `after-effects/` | After Effects 2024 (24) and later | CEP + ExtendScript            |
-| `indesign/`      | InDesign 2019 (14) and later      | CEP + ExtendScript            |
+| `indesign/`      | InDesign and InCopy 2019 (14) and later | CEP + ExtendScript            |
 | `sketch/`        | Sketch (tried in 2026.1)          | Sketch plugin (JavaScript)    |
 | `figma/`         | Figma desktop app                 | Figma plugin (sandbox + panel)|
 | `shared/`        | Common panel (`panel-core.js`, `panel.css`), CEP plumbing (`cep.js`), the Figma panel's adapter and build script, and a preview page | - |
@@ -69,7 +71,7 @@ rebuilds `figma/ui.html`, which inlines the panel (Figma loads one HTML file).
 | Photoshop | `Adobe/UXP/Plugins/External/dev.typeshelf.photoshop`, registered in `Adobe/UXP/PluginsInfo/v1/PS.json` |
 | Illustrator | `Adobe/CEP/extensions/dev.typeshelf.illustrator` |
 | After Effects | `Adobe/CEP/extensions/dev.typeshelf.aftereffects` |
-| InDesign | `Adobe/CEP/extensions/dev.typeshelf.indesign` |
+| InDesign, InCopy | `Adobe/CEP/extensions/dev.typeshelf.indesign` (one panel for both) |
 | Sketch | `com.bohemiancoding.sketch3/Plugins/Typeshelf.sketchplugin` |
 | Figma | `figma-plugin` in Typeshelf's data folder (macOS: `~/Library/Application Support/dev.typeshelf.app`) |
 
@@ -96,7 +98,7 @@ rebuilds `figma/ui.html`, which inlines the panel (Figma loads one HTML file).
 
 To distribute it, *Package* in UXP Developer Tool produces a `.ccx` that installs with a double-click.
 
-### Illustrator, After Effects and InDesign
+### Illustrator, After Effects, InDesign and InCopy
 
 Unsigned CEP extensions only load in debug mode:
 

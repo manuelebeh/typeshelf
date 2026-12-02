@@ -599,7 +599,7 @@ fn record_activated(state: &AppState, results: &[FontResult], kind: Use, app: &s
 }
 
 /// The applications with a plugin, as the system names them: a font dropped on one of them is for its plugin.
-const DESIGN_APPS: [&str; 6] = ["Photoshop", "Illustrator", "After Effects", "InDesign", "Sketch", "Figma"];
+const DESIGN_APPS: [&str; 7] = ["Photoshop", "Illustrator", "After Effects", "InDesign", "InCopy", "Sketch", "Figma"];
 
 /// `squash`, with the program of After Effects ("AfterFX") under its application's name.
 fn app_key(name: &str) -> String {
@@ -1179,6 +1179,7 @@ mod tests {
         // A design application without its panel open is told so; anything else is not a drop on a canvas.
         let state = temp_state();
         assert!(drop_font(&state, "Adobe InDesign 2026", "Arial-BoldMT").unwrap_err().contains("InDesign"));
+        assert!(drop_font(&state, "Adobe InCopy 2026", "Arial-BoldMT").unwrap_err().contains("InCopy"));
         assert_eq!(drop_font(&state, "Safari", "Arial-BoldMT"), Ok(None));
     }
 

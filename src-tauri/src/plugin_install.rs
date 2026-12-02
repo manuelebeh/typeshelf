@@ -4,7 +4,7 @@
 //! |--------------------------|------------------------------------------------------------------------|
 //! | Photoshop (UXP)          | `Adobe/UXP/Plugins/External/<id>`, registered in `Adobe/UXP/PluginsInfo/v1/PS.json` |
 //! | Illustrator, After Effects (CEP) | `Adobe/CEP/extensions/<id>`                                    |
-//! | InDesign (CEP)           | `Adobe/CEP/extensions/dev.typeshelf.indesign`                          |
+//! | InDesign, InCopy (CEP)   | `Adobe/CEP/extensions/dev.typeshelf.indesign`                          |
 //! | Sketch (macOS only)      | `com.bohemiancoding.sketch3/Plugins/Typeshelf.sketchplugin`            |
 //! | Figma                    | `<Typeshelf data folder>/figma-plugin`, imported once in Figma from its `manifest.json` |
 //!
@@ -41,6 +41,10 @@ struct Plugin {
     /// Windows executable, to tell whether the application is running.
     #[cfg_attr(not(windows), allow(dead_code))]
     exe: &'static str,
+    /// Another application that loads the same plugin (InCopy loads the InDesign panel).
+    also_app: &'static str,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    also_exe: &'static str,
 }
 
 const PLUGINS: [Plugin; 6] = [
@@ -52,6 +56,8 @@ const PLUGINS: [Plugin; 6] = [
         folder: "dev.typeshelf.photoshop",
         app: "Adobe Photoshop",
         exe: "Photoshop.exe",
+        also_app: "",
+        also_exe: "",
     },
     Plugin {
         id: "illustrator",
@@ -61,6 +67,8 @@ const PLUGINS: [Plugin; 6] = [
         folder: "dev.typeshelf.illustrator",
         app: "Adobe Illustrator",
         exe: "Illustrator.exe",
+        also_app: "",
+        also_exe: "",
     },
     Plugin {
         id: "after-effects",
@@ -70,15 +78,19 @@ const PLUGINS: [Plugin; 6] = [
         folder: "dev.typeshelf.aftereffects",
         app: "Adobe After Effects",
         exe: "AfterFX.exe",
+        also_app: "",
+        also_exe: "",
     },
     Plugin {
         id: "indesign",
-        name: "InDesign",
+        name: "InDesign and InCopy",
         kind: Kind::Cep,
         source: "indesign",
         folder: "dev.typeshelf.indesign",
         app: "Adobe InDesign",
         exe: "InDesign.exe",
+        also_app: "Adobe InCopy",
+        also_exe: "InCopy.exe",
     },
     Plugin {
         id: "sketch",
@@ -88,8 +100,20 @@ const PLUGINS: [Plugin; 6] = [
         folder: "Typeshelf.sketchplugin",
         app: "Sketch",
         exe: "",
+        also_app: "",
+        also_exe: "",
     },
-    Plugin { id: "figma", name: "Figma", kind: Kind::Figma, source: "figma", folder: "figma-plugin", app: "Figma", exe: "Figma.exe" },
+    Plugin {
+        id: "figma",
+        name: "Figma",
+        kind: Kind::Figma,
+        source: "figma",
+        folder: "figma-plugin",
+        app: "Figma",
+        exe: "Figma.exe",
+        also_app: "",
+        also_exe: "",
+    },
 ];
 
 /// CSXS versions whose debug mode Typeshelf may turn on: CEP 9 (2019) to CEP 12 (2021 and later),
@@ -556,7 +580,7 @@ fn app_found(plugin: &Plugin) -> bool {
         if cfg!(target_os = "macos") && matches!(plugin.kind, Kind::Sketch | Kind::Figma) {
             name == format!("{}.app", plugin.app)
         } else {
-            name.starts_with(plugin.app)
+            name.starts_with(plugin.app) || (!plugin.also_app.is_empty() && name.starts_with(plugin.also_app))
         }
     })
 }
@@ -568,19 +592,23 @@ fn app_running(plugin: &Plugin) -> bool {
     } else {
         format!("/{}[^/]*\\.app/Contents/MacOS/", plugin.app)
     };
-    std::process::Command::new("pgrep").args(["-f", &pattern]).output().is_ok_and(|o| o.status.success())
+    let running = |pattern: &str| std::process::Command::new("pgrep").args(["-f", pattern]).output().is_ok_and(|o| o.status.success());
+    running(&pattern) || (!plugin.also_app.is_empty() && running(&format!("/{}[^/]*\\.app/Contents/MacOS/", plugin.also_app)))
 }
 
 #[cfg(windows)]
 fn app_running(plugin: &Plugin) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    !plugin.exe.is_empty()
-        && std::process::Command::new("tasklist")
-            .args(["/FI", &format!("IMAGENAME eq {}", plugin.exe), "/NH"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains(&plugin.exe.to_ascii_lowercase()))
+    let running = |exe: &str| {
+        !exe.is_empty()
+            && std::process::Command::new("tasklist")
+                .args(["/FI", &format!("IMAGENAME eq {exe}"), "/NH"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains(&exe.to_ascii_lowercase()))
+    };
+    running(plugin.exe) || running(plugin.also_exe)
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
