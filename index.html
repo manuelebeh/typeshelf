@@ -146,6 +146,43 @@
         <div class="dialog-actions"><button type="button" id="migrate-close" data-i18n>Close</button></div>
       </form>
     </dialog>
+    <dialog id="guide-dialog" class="settings guide">
+      <form method="dialog">
+        <div class="settings-head"><h2 id="guide-title" data-i18n>Welcome to Typeshelf</h2></div>
+        <div class="guide-body">
+          <section data-guide="0">
+            <p data-i18n>Bring your fonts in: drop files or folders on the window, or choose them here. Each folder becomes a collection.</p>
+            <div class="guide-actions">
+              <button type="button" id="guide-files" data-i18n>Font files…</button>
+              <button type="button" id="guide-folder" data-i18n>Folder…</button>
+              <button type="button" id="guide-migrate" data-i18n>Import from another font manager…</button>
+            </div>
+          </section>
+          <section data-guide="1">
+            <p data-i18n>Typeshelf can activate the fonts of your documents from inside your design applications. Install the plugins of the ones you use.</p>
+            <div id="guide-plugins" class="plugin-list"></div>
+          </section>
+          <section data-guide="2">
+            <p data-i18n>Choose how fonts are activated for you.</p>
+            <label class="check"><input id="guide-plugins-on" type="checkbox" /> <span data-i18n>Allow plugins to activate fonts</span></label>
+            <label class="check"><input id="guide-plugins-google" type="checkbox" /> <span data-i18n>Fetch missing fonts from Google Fonts</span></label>
+            <label class="check"><input id="guide-google" type="checkbox" /> <span data-i18n>Browse Google Fonts</span></label>
+          </section>
+          <section data-guide="3">
+            <p data-i18n>Keep Typeshelf within reach.</p>
+            <label class="check"><input id="guide-tray" type="checkbox" /> <span data-i18n>Keep Typeshelf in the menu bar when the window is closed</span></label>
+            <label class="check"><input id="guide-autostart" type="checkbox" /> <span data-i18n>Open Typeshelf when I log in</span></label>
+            <p class="hint" data-i18n>You can change all of this in Settings, and open this guide again from there.</p>
+          </section>
+        </div>
+        <div class="dialog-actions">
+          <button type="button" id="guide-skip" data-i18n>Skip</button>
+          <span class="guide-dots" id="guide-dots"></span>
+          <button type="button" id="guide-back" data-i18n>Back</button>
+          <button type="button" id="guide-next" class="primary" data-i18n>Next</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="settings-dialog" class="settings">
       <form method="dialog">
         <div class="settings-head">
@@ -232,6 +269,7 @@
             <span class="form-label" data-i18n>Other font managers</span>
             <div class="form-field">
               <button type="button" id="migrate-open" data-i18n>Import from another font manager…</button>
+              <button type="button" id="guide-open" data-i18n>Show the welcome guide</button>
             </div>
           </div>
           <div class="form-row">

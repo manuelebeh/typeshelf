@@ -1095,3 +1095,10 @@ dialog.migrate { width: 480px; }
 .migrate-item + .migrate-item { border-top: 1px solid var(--line); }
 .migrate-item .plugin-text { flex: 1; min-width: 0; }
 .migrate-item .plugin-text .hint { overflow-wrap: anywhere; }
+
+dialog.guide { width: 520px; }
+.guide-body { padding: 4px 20px 12px; min-height: 190px; }
+.guide-body section { display: flex; flex-direction: column; gap: 10px; }
+.guide-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.guide .dialog-actions { display: flex; align-items: center; gap: 8px; }
+.guide-dots { flex: 1; text-align: center; letter-spacing: 4px; color: var(--muted, #888); }

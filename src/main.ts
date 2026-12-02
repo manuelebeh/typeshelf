@@ -412,6 +412,13 @@ const settings = {
   set pluginsAsk(v: boolean) {
     store("pluginsAsk", String(v));
   },
+  /** The welcome guide was shown (or skipped), or the library already held fonts. */
+  get onboarded() {
+    return stored("onboarded", "false") === "true";
+  },
+  set onboarded(v: boolean) {
+    store("onboarded", String(v));
+  },
   /** The icon in the menu bar: closing the window keeps Typeshelf running. */
   get trayKeep() {
     return stored("trayKeep", "false") === "true";
@@ -5493,6 +5500,105 @@ async function configureTray() {
   }
 }
 
+/** The welcome guide: a few steps, shown once to someone who has not brought fonts in yet. */
+const GUIDE_STEPS = 4;
+let guideStep = 0;
+
+async function renderGuidePlugins() {
+  const list = $("#guide-plugins");
+  const plugins = await api.pluginsList().catch(() => [] as PluginInstallState[]);
+  const found = plugins.filter((p) => p.appFound && p.state !== "installed");
+  list.innerHTML = found.length
+    ? found
+        .map(
+          (p) => `<div class="plugin-item">${pluginBadge(p.id)}<div class="plugin-text"><strong>${esc(p.name)}</strong></div>
+            <div class="plugin-actions"><button type="button" data-guide-install="${esc(p.id)}">${esc(t("Install"))}</button></div></div>`,
+        )
+        .join("")
+    : `<p class="hint">${esc(plugins.some((p) => p.state === "installed") ? t("The plugins of your applications are installed.") : t("No design application found. You can install plugins later in Settings."))}</p>`;
+}
+
+function showGuideStep(step: number) {
+  guideStep = Math.max(0, Math.min(GUIDE_STEPS - 1, step));
+  document.querySelectorAll<HTMLElement>("[data-guide]").forEach((s) => (s.hidden = Number(s.dataset.guide) !== guideStep));
+  $("#guide-dots").textContent = Array.from({ length: GUIDE_STEPS }, (_, i) => (i === guideStep ? "●" : "○")).join("");
+  $<HTMLButtonElement>("#guide-back").hidden = guideStep === 0;
+  $("#guide-next").textContent = guideStep === GUIDE_STEPS - 1 ? t("Done") : t("Next");
+  $("#guide-skip").hidden = guideStep === GUIDE_STEPS - 1;
+  if (guideStep === 1) void renderGuidePlugins();
+}
+
+async function showGuide() {
+  const dialog = $<HTMLDialogElement>("#guide-dialog");
+  $<HTMLInputElement>("#guide-plugins-on").checked = settings.plugins;
+  $<HTMLInputElement>("#guide-plugins-google").checked = settings.pluginsGoogle;
+  $<HTMLInputElement>("#guide-google").checked = settings.google;
+  $<HTMLInputElement>("#guide-tray").checked = settings.trayKeep;
+  api.autostartGet().then(
+    (on) => ($<HTMLInputElement>("#guide-autostart").checked = on),
+    () => {},
+  );
+  showGuideStep(0);
+  if (!dialog.open) dialog.showModal();
+}
+
+function wireGuide() {
+  const dialog = $<HTMLDialogElement>("#guide-dialog");
+  const finish = () => {
+    settings.onboarded = true;
+    dialog.close();
+  };
+  $("#guide-next").addEventListener("click", () => (guideStep === GUIDE_STEPS - 1 ? finish() : showGuideStep(guideStep + 1)));
+  $("#guide-back").addEventListener("click", () => showGuideStep(guideStep - 1));
+  $("#guide-skip").addEventListener("click", finish);
+  dialog.addEventListener("cancel", () => (settings.onboarded = true));
+  $("#guide-files").addEventListener("click", () => void importDialog());
+  $("#guide-folder").addEventListener("click", () => void importDialog(true));
+  $("#guide-migrate").addEventListener("click", () => void showMigration());
+  $("#guide-open").addEventListener("click", () => {
+    $<HTMLDialogElement>("#settings-dialog").close();
+    void showGuide();
+  });
+  $("#guide-plugins").addEventListener("click", async (e) => {
+    const button = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-guide-install]");
+    if (!button) return;
+    button.disabled = true;
+    try {
+      const outcome = await api.pluginInstall(button.dataset.guideInstall!);
+      toast(t("{name} plugin installed.", { name: outcome.plugin.name }));
+    } catch (err) {
+      toast(String(err), true);
+    }
+    void renderGuidePlugins();
+  });
+  const check = (id: string, apply: (on: boolean) => void) =>
+    $<HTMLInputElement>(id).addEventListener("change", (e) => apply((e.target as HTMLInputElement).checked));
+  check("#guide-plugins-on", (on) => {
+    settings.plugins = on;
+    configurePlugins();
+  });
+  check("#guide-plugins-google", (on) => {
+    settings.pluginsGoogle = on;
+    configurePlugins();
+  });
+  check("#guide-google", (on) => {
+    settings.google = on;
+  });
+  check("#guide-tray", (on) => {
+    settings.trayKeep = on;
+    void configureTray();
+  });
+  $<HTMLInputElement>("#guide-autostart").addEventListener("change", async (e) => {
+    const box = e.target as HTMLInputElement;
+    try {
+      await api.autostartSet(box.checked);
+    } catch (err) {
+      box.checked = !box.checked;
+      toast(String(err), true);
+    }
+  });
+}
+
 /** The dialog that imports the fonts another manager kept. */
 async function showMigration() {
   const dialog = $<HTMLDialogElement>("#migrate-dialog");
@@ -5544,7 +5650,13 @@ async function start() {
   if (/Mac/.test(navigator.userAgent)) document.documentElement.classList.add("mac");
   hydrateIcons();
   wire();
+  wireGuide();
   await reload();
+  // Someone whose library already holds fonts does not need the guide.
+  if (!settings.onboarded) {
+    if (state.families.some((f) => f.inLibrary)) settings.onboarded = true;
+    else void showGuide();
+  }
   loadSystemFonts();
   configureFonts();
   configurePlugins();
