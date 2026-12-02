@@ -676,4 +676,51 @@ mod tests {
         assert_eq!((faces[0].id.as_str(), faces[0].path.as_str()), (face.id.as_str(), &*new.to_string_lossy()));
         let _ = std::fs::remove_dir_all(data);
     }
+
+    /// Another version of the font at `path`: the same file with a digit of its version changed.
+    fn bump_version(from: &Path, to: &Path) -> bool {
+        let Some(version) = fonts::scan(from, 1).ok().and_then(|f| f[0].version.clone()) else { return false };
+        let Some(digit) = version.rfind(|c: char| c.is_ascii_digit()) else { return false };
+        let mut bytes = std::fs::read(from).unwrap();
+        let next = if version.as_bytes()[digit] == b'9' { b'8' } else { version.as_bytes()[digit] + 1 };
+        let mut changed = false;
+        // The string is in the name table, as ASCII (Mac) or UTF-16 (Windows).
+        let ascii = version.as_bytes().to_vec();
+        let wide: Vec<u8> = version.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        for (needle, offset) in [(ascii, digit), (wide, digit * 2 + 1)] {
+            let mut at = 0;
+            while let Some(found) = bytes[at..].windows(needle.len()).position(|w| w == needle.as_slice()) {
+                bytes[at + found + offset] = next;
+                at += found + needle.len();
+                changed = true;
+            }
+        }
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, bytes).unwrap();
+        changed && fonts::scan(to, 1).ok().is_some_and(|f| f[0].version.as_deref() != Some(version.as_str()))
+    }
+
+    #[test]
+    fn another_version_of_a_font_is_followed_too() {
+        let data = std::env::temp_dir().join(format!("typeshelf-version-{}", uuid::Uuid::new_v4()));
+        let state = AppState::for_tests(&data);
+        let Some(face) = import_copy(&state, &data.join("Fonts").join("A").join("Font.ttf")) else { return };
+        let other = data.join("Fonts").join("V2").join("Font.ttf");
+        assert!(bump_version(Path::new(&face.path), &other), "a second version could not be made");
+        let mut second = fonts::scan(&other, 1).unwrap();
+        second[0].path = other.to_string_lossy().into_owned();
+        current(&state).lock().add_faces(&second[..1]).unwrap();
+        let before = current(&state).lock().faces().unwrap();
+        assert_eq!((before.len(), before[0].versions.len(), before[0].path.as_str()), (1, 1, face.path.as_str()));
+
+        let os = activation::Activator { on: &|_, _| Ok(()), off: &|_, _| Ok(()) };
+        let moved = data.join("Fonts").join("Elsewhere").join("Font.ttf");
+        std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        std::fs::rename(&other, &moved).unwrap();
+        assert!(follow_files(&state, &os, true).unwrap());
+        let after = current(&state).lock().faces().unwrap();
+        assert_eq!((after.len(), after[0].path.as_str()), (1, face.path.as_str()), "the default version stays");
+        assert_eq!(after[0].versions.iter().map(|v| v.path.as_str()).collect::<Vec<_>>(), [&*moved.to_string_lossy()]);
+        let _ = std::fs::remove_dir_all(data);
+    }
 }
