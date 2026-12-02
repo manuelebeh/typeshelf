@@ -417,6 +417,7 @@ mod tests {
     use crate::library::journal::{self, Clock, Event, Op};
     use crate::library::tests::face;
     use std::cell::RefCell;
+    use std::time::Duration;
 
     #[test]
     fn remote_changes_are_picked_up_and_removed_fonts_deactivated() {
@@ -721,6 +722,67 @@ mod tests {
         let after = current(&state).lock().faces().unwrap();
         assert_eq!((after.len(), after[0].path.as_str()), (1, face.path.as_str()), "the default version stays");
         assert_eq!(after[0].versions.iter().map(|v| v.path.as_str()).collect::<Vec<_>>(), [&*moved.to_string_lossy()]);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// Activates a font for real, moves its file in the file system, and checks the OS follows:
+    /// then deletes it and checks the OS lets go. CI runs it with the other real activation tests.
+    #[test]
+    #[ignore = "downloads from Google Fonts and changes the fonts of this session"]
+    fn activates_a_font_for_real_and_follows_it_when_moved_then_deleted() {
+        let data = std::env::temp_dir().join(format!("typeshelf-follow-real-{}", uuid::Uuid::new_v4()));
+        let state = AppState::for_tests(&data);
+        let catalog = crate::google::catalog(&data.join("cache.json"), true, 0).unwrap();
+        // A family of its own: the other real activation tests run at the same time.
+        let family = catalog.families.iter().find(|f| f.family == "Satisfy").expect("Satisfy in the catalog");
+        let old = crate::google::download(family, &data.join("Fonts").join("A")).unwrap().remove(0);
+        let mut faces = fonts::scan(&old, 1).unwrap();
+        let ps_name = faces[0].ps_name.clone();
+        faces[0].path = old.to_string_lossy().into_owned();
+        current(&state).lock().add_faces(&faces[..1]).unwrap();
+
+        let becomes = |expected: bool| {
+            let start = std::time::Instant::now();
+            while start.elapsed() < Duration::from_secs(30) {
+                if activation::font_available(&ps_name) == Some(expected) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            false
+        };
+        assert_eq!(activation::font_available(&ps_name), Some(false), "{ps_name} must not be installed already");
+        let os = activation::Activator::SYSTEM;
+        let mut location = old.clone();
+        for scope in [Scope::Temporary, Scope::Persistent] {
+            let at = location.to_string_lossy().into_owned();
+            activation::activate(&location, scope, Scope::None).unwrap();
+            machine(&state).set_scope(&at, scope).unwrap();
+            activation::finish_batch();
+            assert!(becomes(true), "{ps_name} active ({scope:?})");
+
+            // Moved in the file system: the library follows it and the OS holds the new file.
+            let moved = data.join("Fonts").join("A").join(format!("{scope:?}")).join(old.file_name().unwrap());
+            std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+            std::fs::rename(&location, &moved).unwrap();
+            assert!(follow_files(&state, &os, false).unwrap());
+            let now_at = moved.to_string_lossy().into_owned();
+            assert_eq!(current(&state).lock().faces().unwrap()[0].path, now_at);
+            assert_eq!(machine(&state).scope_of(&now_at).unwrap(), scope);
+            assert_eq!(machine(&state).scope_of(&at).unwrap(), Scope::None);
+            assert!(becomes(true), "{ps_name} still active at its new place ({scope:?})");
+            if let Some(reported) = activation::system_scope(&moved) {
+                assert_eq!(reported, scope);
+            }
+            location = moved;
+        }
+
+        // Deleted: nothing is left of the activation.
+        std::fs::remove_file(&location).unwrap();
+        assert!(follow_files(&state, &os, false).unwrap());
+        assert_eq!(machine(&state).scope_of(&location.to_string_lossy()).unwrap(), Scope::None);
+        assert!(becomes(false), "{ps_name} inactive once its file is gone");
+        activation::clean_temporary_leftovers();
         let _ = std::fs::remove_dir_all(data);
     }
 }
