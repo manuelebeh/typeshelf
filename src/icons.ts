@@ -5,6 +5,8 @@ const PATHS: Record<string, string> = {
   star: `<path d="m12 3.8 2.5 5.1 5.6.8-4 3.9.9 5.6-5-2.6-5 2.6.9-5.6-4-3.9 5.6-.8z"/>`,
   active: `<circle cx="12" cy="12" r="8.5"/><path d="m8.3 12.3 2.5 2.5 5-5.2"/>`,
   recent: `<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>`,
+  used: `<path d="M3.5 12a8.5 8.5 0 1 0 2.9-6.4M3.5 4.5v4h4"/><path d="M12 8v4.2l2.6 1.6"/>`,
+  back: `<path d="m14.5 6.5-5.5 5.5 5.5 5.5"/>`,
   system: `<rect x="3.5" y="4.5" width="17" height="11.5" rx="2"/><path d="M8.5 19.5h7M12 16v3.5"/>`,
   shapes: `<circle cx="8" cy="8" r="3.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/><path d="m16.5 3.8 3.5 6h-7zM4.5 15.5l4 4M8.5 15.5l-4 4"/>`,
   smartSet: `<path d="M3.5 7.5a2 2 0 0 1 2-2h3.8l2 2h7.2a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="m12 10.3 1 2.2 2.2 1-2.2 1-1 2.2-1-2.2-2.2-1 2.2-1z"/>`,

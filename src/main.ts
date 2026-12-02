@@ -4,7 +4,7 @@ import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { COMPARE_COLORS, COMPARE_MAX, compareSvgs, metricsTable, type Compared, type CompareMode } from "./compare";
-import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type FaceDetails, type Instance, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Collection, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type DocumentReport, type PluginApiStatus, type PluginInstallState, type Scope, type UpdateInfo, type SmartSet, type Tag } from "./api";
+import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type FaceDetails, type Instance, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Collection, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type FontUsage, type DocumentReport, type PluginApiStatus, type PluginInstallState, type Scope, type UpdateInfo, type SmartSet, type Tag } from "./api";
 import {
   categoryLabel,
   classOf,
@@ -82,6 +82,8 @@ interface Family {
   subclass: string | null;
   /** The latest import among its styles. */
   addedAt: number;
+  /** The most recent use of one of its styles on this computer, if any lately. */
+  used: FontUsage | null;
   /** See `searchText`. */
   search: string;
   /** See `searchFields`. */
@@ -90,7 +92,7 @@ interface Family {
 
 type Activation = "inactive" | "temporary" | "persistent" | "mixed" | "system" | "missing";
 type Tab = "specimen" | "styles" | "glyphs" | "languages" | "features" | "axes" | "info";
-type Sort = "name" | "name-desc" | "recent" | "styles";
+type Sort = "name" | "name-desc" | "recent" | "used" | "styles";
 type Theme = "auto" | "light" | "dark";
 type View = "grid" | "rows";
 
@@ -154,6 +156,7 @@ const sortLabels = (): Record<Sort, string> => ({
   name: t("Name (A → Z)"),
   "name-desc": t("Name (Z → A)"),
   recent: t("Date added (newest first)"),
+  used: t("Last used (newest first)"),
   styles: t("Number of styles"),
 });
 
@@ -225,6 +228,8 @@ const state = {
   /** The filter groups as last drawn, in order: what dragging one moves it among. */
   filterIds: [] as string[],
   sort: "name" as Sort,
+  /** The last use of each font (by PostScript name) within the last 30 days. */
+  usage: new Map<string, FontUsage>(),
   expanded: new Set<string>(),
   previewText: "",
   previewSize: 28,
@@ -260,6 +265,21 @@ const state = {
 };
 
 const INSIGHTS_PAGE = 100;
+
+/** Where the user has been in the sidebar, for Back and Forward. `current` is what is shown now. */
+interface Place {
+  sidebar: string;
+  navPicked: string[];
+  insightsView: "overview" | "conflicts" | "duplicates";
+  /** The family that was selected in it. */
+  selected: string | null;
+}
+const HISTORY_MAX = 50;
+const trail = { back: [] as Place[], forward: [] as Place[], current: null as Place | null, restoring: false };
+const viewKey = (v: Place) => `${v.sidebar}|${v.navPicked.join(",")}|${v.insightsView}`;
+
+/** "Recently used" goes back this far. */
+const USAGE_DAYS = 30;
 
 const GOOGLE_PAGE = 120;
 
@@ -567,6 +587,10 @@ function indexFamilies() {
         classification: categoryOf(rep),
         subclass: rep.traits?.subclass ?? null,
         addedAt: faces.reduce((latest, f) => Math.max(latest, f.addedAt), 0),
+        used: faces.reduce<FontUsage | null>((latest, f) => {
+          const use = state.usage.get(f.psName);
+          return use && (!latest || use.at > latest.at) ? use : latest;
+        }, null),
         search: familySearch(name, faces),
         fields: searchFields(faces, state.lib?.notes[name]),
       };
@@ -666,6 +690,8 @@ function matches(family: Family, key: string): boolean {
       return family.starred;
     case "recent":
       return !family.system && family.addedAt > Date.now() / 1000 - 30 * 86400;
+    case "used":
+      return family.used !== null;
   }
   if (key.startsWith("class:")) return family.classification === key.slice(6);
   if (key.startsWith("sub:")) return family.subclass === key.slice(4);
@@ -736,7 +762,10 @@ function visibleFamilies(): Family[] {
   // The families are already in name order.
   if (state.sort === "name-desc") list.reverse();
   else if (state.sort === "recent") list.sort((a, b) => b.addedAt - a.addedAt);
-  else if (state.sort === "styles") list.sort((a, b) => b.faces.length - a.faces.length);
+  // What was used lately comes in the order it was used, unless another order is asked for.
+  else if (state.sort === "used" || (state.sort === "name" && state.sidebar === "used" && state.navPicked.size < 2)) {
+    list.sort((a, b) => (b.used?.at ?? 0) - (a.used?.at ?? 0));
+  } else if (state.sort === "styles") list.sort((a, b) => b.faces.length - a.faces.length);
   return list;
 }
 
@@ -1158,6 +1187,7 @@ function sidebarTitle(): string {
     auto: t("Auto-activated"),
     inactive: t("Inactive"),
     recent: t("Recently added"),
+    used: t("Recently used"),
     google: "Google Fonts",
     insights: t("Insights"),
   };
@@ -1189,6 +1219,7 @@ async function reload() {
     toast(String(e), true);
     return;
   }
+  await loadUsage();
   ruleCache.clear();
   queryCache.clear();
   rebuild();
@@ -1200,6 +1231,32 @@ async function reload() {
     (state.sidebar.startsWith("set:") && !lib.smartSets.some((s) => `set:${s.id}` === state.sidebar));
   if (gone) state.sidebar = "all";
   render();
+}
+
+/** What was used lately. Without it the list still works: only "Recently used" stays empty. */
+async function loadUsage() {
+  try {
+    state.usage = new Map((await api.usageRecent(USAGE_DAYS)).map((u) => [u.psName, u]));
+  } catch {
+    /* keeps the previous answer */
+  }
+}
+
+/** How long ago, for a card: "2 h ago". */
+function agoLabel(seconds: number): string {
+  const minutes = Math.max(0, Math.round((Date.now() / 1000 - seconds) / 60));
+  if (minutes < 1) return t("just now");
+  if (minutes < 60) return t("{n} min ago", { n: minutes });
+  if (minutes < 48 * 60) return t("{n} h ago", { n: Math.round(minutes / 60) });
+  return t("{n} d ago", { n: Math.round(minutes / 1440) });
+}
+
+/** What was done with a family lately, for "Recently used". */
+function usedLabel(fam: Family): string {
+  const use = fam.used;
+  if (!use) return "";
+  const what = { activated: t("Turned on"), auto: t("Turned on for a document"), applied: t("Applied") }[use.kind];
+  return `${what}${use.app ? ` · ${use.app}` : ""} · ${agoLabel(use.at)}`;
 }
 
 /** System fonts are scanned by the backend in the background; they arrive after the library. */
@@ -1504,6 +1561,7 @@ function tagChip(tag: Tag) {
 
 /** Forgets what was on screen for the library that was open. */
 async function showOpenedLibrary() {
+  Object.assign(trail, { back: [], forward: [], current: null });
   state.sidebar = "all";
   state.selected = null;
   state.picked = new Set();
@@ -1729,6 +1787,7 @@ function renderSidebar() {
     ${item("system", t("System fonts"), icon("system"))}
     ${item("library", t("Imported"), icon("imported"))}
     ${item("recent", t("Recently added"), icon("recent"))}
+    ${item("used", t("Recently used"), icon("used"))}
     ${item("insights", t("Insights"), icon("insights"))}
     ${section(t("Status"))}
     ${item("active", t("Active"), icon("active"))}
@@ -1986,7 +2045,66 @@ function renderGoogleFilterBar(bar: HTMLElement, n: number) {
 // ------------------------------------------------------------------ rendering: family list
 
 function renderList() {
+  trackView();
   timed("list", drawList);
+}
+
+/** Notes where the interface is. A move to another sidebar item or Insights view becomes a step Back can undo. */
+function trackView() {
+  const now: Place = { sidebar: state.sidebar, navPicked: [...state.navPicked], insightsView: state.insightsView, selected: state.selected };
+  const before = trail.current;
+  if (before && viewKey(before) !== viewKey(now) && !trail.restoring) {
+    trail.back.push(before);
+    if (trail.back.length > HISTORY_MAX) trail.back.shift();
+    trail.forward = [];
+  }
+  if (!before || viewKey(before) !== viewKey(now)) trail.current = now;
+  else before.selected = now.selected;
+  syncHistoryButtons();
+}
+
+function syncHistoryButtons() {
+  $<HTMLButtonElement>("#back-button").disabled = trail.back.length === 0;
+  $<HTMLButtonElement>("#forward-button").disabled = trail.forward.length === 0;
+}
+
+/** Whether what a step shows is still there (a collection deleted meanwhile is not). */
+function viewExists(view: Place): boolean {
+  const lib = state.lib;
+  const there = (key: string) => {
+    const id = key.slice(key.indexOf(":") + 1);
+    if (key.startsWith("col:")) return !!lib?.collections.some((c) => c.id === id);
+    if (key.startsWith("tag:")) return !!lib?.tags.some((tg) => tg.id === id);
+    if (key.startsWith("set:")) return !!smartSet(id);
+    return key !== "google" || settings.google;
+  };
+  return there(view.sidebar) && view.navPicked.every(there);
+}
+
+/** Back (-1) or Forward (1): the nearest step still there. */
+function goHistory(direction: -1 | 1) {
+  const from = direction < 0 ? trail.back : trail.forward;
+  const into = direction < 0 ? trail.forward : trail.back;
+  let view: Place | undefined;
+  while ((view = from.pop()) && !viewExists(view));
+  if (!view) return syncHistoryButtons();
+  if (trail.current) into.push(trail.current);
+  trail.restoring = true;
+  try {
+    state.sidebar = view.sidebar;
+    state.navPicked = view.navPicked.length > 1 ? new Set(view.navPicked) : new Set();
+    state.insightsView = view.insightsView;
+    state.insightsSelected.clear();
+    state.picked = new Set();
+    state.compare = null;
+    if (view.selected && (view.selected.startsWith("g:") || familyByKey(view.selected))) state.selected = view.selected;
+    if (isInsights()) loadInsights(false);
+    if (state.sidebar === "google" && !state.google) loadGoogle();
+    render();
+    $("#family-list").scrollTop = 0;
+  } finally {
+    trail.restoring = false;
+  }
 }
 
 function drawList() {
@@ -2436,6 +2554,7 @@ function renderCard(fam: Family): string {
       <span class="dot ${act}" title="${esc(act === "missing" ? missingLabel(fam) : activationLabels()[act])}"></span>
       <span class="card-name">${esc(fam.name)}</span>
       <span class="card-meta">· ${tn(fam.faces.length, "{n} style", "{n} styles")}</span>
+      ${state.sidebar === "used" && fam.used ? `<span class="card-meta">· ${esc(usedLabel(fam))}</span>` : ""}
       ${fam.variable ? `<span class="pill">VAR</span>` : ""}
       ${currentPill(fam)}
       ${chips(fam)}
@@ -2466,7 +2585,7 @@ function renderRow(fam: Family): string {
       <span>${many ? `<button class="chevron${open ? " open" : ""}" data-action="expand" aria-label="${esc(t("Show the styles"))}">${icon("chevron", 14)}</button>` : ""}</span>
       <span class="dot ${act}" title="${esc(activationLabels()[act])}"></span>
       <span class="t-preview" ${previewAttrs(cardFace(fam))}>${esc(previewTextOf(fam.name))}</span>
-      <span class="t-name">${esc(fam.name)}${many ? ` <span class="muted">(${fam.faces.length})</span>` : ""} ${currentPill(fam)} ${chips(fam)}</span>
+      <span class="t-name">${esc(fam.name)}${many ? ` <span class="muted">(${fam.faces.length})</span>` : ""} ${currentPill(fam)} ${chips(fam)}${state.sidebar === "used" && fam.used ? ` <span class="muted small">${esc(usedLabel(fam))}</span>` : ""}</span>
       <span class="t-center">${starButton(fam)}</span>
       <span class="muted">${formatOf(fam.rep.path)}</span>
       <span class="muted">${dateOf(fam.addedAt)}</span>
@@ -2930,6 +3049,7 @@ function onBridgeResult(result: BridgeResult) {
     font_refused: t("The application did not apply this font: it may lack these letters"),
   };
   if (!result.ok) return toast(`${client} : ${reasons[result.error ?? ""] ?? result.error}`, true);
+  if (result.kind === "apply") loadUsage().then(() => (rebuild(), render()));
   if (result.kind === "selection") {
     return result.selection ? openDesign(client, result.selection) : toast(`${client} : ${reasons.no_selection}`, true);
   }
@@ -3758,6 +3878,7 @@ function selectFamily(key: string | null, faceId: string | null = null, keepPick
     state.faceId = null;
   }
   if (faceId) state.faceId = faceId;
+  if (trail.current) trail.current.selected = state.selected;
   markSelection();
   renderDetail();
   if (designActive()) {
@@ -4580,9 +4701,29 @@ function wire() {
     target.closest("[data-close]")?.closest("dialog")?.close("cancel");
     if (!target.closest("#menu, #library-button, #import-button, #sort-button, #preview-texts-button, #design-button, #new-tag, [data-action='more'], [data-action='tags'], [data-insights='select']")) hideMenu();
   });
+  // Back and Forward: ⌘[ and ⌘] on a Mac, Alt with the arrows elsewhere, the side buttons of a mouse.
+  $("#back-button").addEventListener("click", () => goHistory(-1));
+  $("#forward-button").addEventListener("click", () => goHistory(1));
+  window.addEventListener("mouseup", (e) => {
+    if (e.button !== 3 && e.button !== 4) return;
+    e.preventDefault();
+    goHistory(e.button === 3 ? -1 : 1);
+  });
   document.addEventListener("keydown", (e) => {
+    const typing = (e.target as HTMLElement).closest("input, select, textarea, [contenteditable], dialog");
+    const mac = /Mac/.test(navigator.userAgent);
+    const step =
+      mac && e.metaKey && !e.shiftKey && !e.altKey
+        ? ({ "[": -1, "]": 1 } as Record<string, -1 | 1>)[e.key]
+        : !mac && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
+          ? ({ ArrowLeft: -1, ArrowRight: 1 } as Record<string, -1 | 1>)[e.key]
+          : undefined;
+    if (step && !typing) {
+      e.preventDefault();
+      goHistory(step);
+      return;
+    }
     if (e.key === "Escape") {
-      const typing = (e.target as HTMLElement).closest("input, select, textarea, [contenteditable], dialog");
       if (!$("#menu").hidden) hideMenu();
       else if (!typing && state.compare) closeCompare();
       else if (!typing && state.navPicked.size) {
