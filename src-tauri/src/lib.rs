@@ -1127,7 +1127,7 @@ fn update_from(state: &AppState, entry: &google::GoogleFamily, root: &Path, stag
 /// there, and activates again what was on. Files of `folder` that `fresh` does not have are left alone.
 fn replace_family(state: &AppState, fresh: &Path, folder: &Path, os: &activation::Activator) -> CmdResult<GoogleUpdate> {
     let library = current(state);
-    let files: Vec<PathBuf> = fs::read_dir(&fresh).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
+    let files: Vec<PathBuf> = fs::read_dir(fresh).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
     fs::create_dir_all(folder).map_err(|e| e.to_string())?;
 
     // What is on goes off while its file is replaced, then on again with the same scope.
