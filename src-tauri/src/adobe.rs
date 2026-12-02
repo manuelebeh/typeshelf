@@ -77,7 +77,7 @@ mod tests {
         // Not fonts: wrong first bytes, too small, a font of the right kind but empty.
         fs::write(hidden.join(".manifest"), vec![b'x'; 4096]).unwrap();
         fs::write(hidden.join(".tiny"), b"OTTO").unwrap();
-        let found = files_in(&[dir.clone()]);
+        let found = files_in(std::slice::from_ref(&dir));
         let mut names: Vec<_> = found.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
         names.sort();
         assert_eq!(names, [".1234", "0"]);
