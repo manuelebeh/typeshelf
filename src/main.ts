@@ -5628,6 +5628,13 @@ function showGuideStep(step: number) {
   $("#guide-next").textContent = guideStep === GUIDE_STEPS - 1 ? t("Done") : t("Next");
   $("#guide-skip").hidden = guideStep === GUIDE_STEPS - 1;
   if (guideStep === 1) void renderGuidePlugins();
+  if (guideStep === 0) void highlightMigration();
+}
+
+/** When another font manager left its fonts on this computer, importing from it comes first. */
+async function highlightMigration() {
+  const found = (await api.migrationSources().catch(() => [])).length > 0;
+  $("#guide-migrate").classList.toggle("primary", found);
 }
 
 async function showGuide() {
