@@ -1,9 +1,10 @@
 //! Commands to create, open, switch, move and forget libraries.
 
-use crate::library::{manage, manifest, OpenLibrary};
-use crate::model::Scope;
-use crate::{activation, current, machine, now, AppState, CmdResult};
+use crate::library::{location, manage, manifest, OpenLibrary};
+use crate::model::{Face, Scope};
+use crate::{activation, current, fonts, machine, now, AppState, CmdResult};
 use serde::Serialize;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -146,6 +147,143 @@ pub fn sync(state: &AppState, os: &activation::Activator) -> CmdResult<bool> {
     Ok(true)
 }
 
+/// Entries looked at, in all, when searching for a file that moved.
+const NEARBY_LIMIT: usize = 3000;
+
+/// Whether the drive or volume a file is on is mounted: a file on an unplugged drive is away,
+/// not gone.
+fn volume_present(path: &Path) -> bool {
+    if path.starts_with("/Volumes") {
+        return path.components().take(3).collect::<PathBuf>().exists();
+    }
+    path.ancestors().last().is_none_or(Path::exists)
+}
+
+/// Files with the name of `old` near where it was: up to two folders deep below the folder
+/// that held its folder. Bounded, since it may run on a network drive.
+fn find_nearby(old: &Path) -> Vec<PathBuf> {
+    let (Some(name), Some(base)) = (old.file_name(), old.parent().and_then(Path::parent)) else {
+        return Vec::new();
+    };
+    let (mut found, mut seen) = (Vec::new(), 0usize);
+    let mut level = vec![base.to_path_buf()];
+    for depth in 0..3 {
+        let mut next = Vec::new();
+        for dir in &level {
+            let Ok(entries) = std::fs::read_dir(dir) else { continue };
+            for entry in entries.flatten() {
+                seen += 1;
+                if seen > NEARBY_LIMIT {
+                    return found;
+                }
+                let Ok(kind) = entry.file_type() else { continue };
+                let file_name = entry.file_name();
+                if kind.is_dir() {
+                    if depth < 2 && !file_name.to_string_lossy().starts_with('.') {
+                        next.push(entry.path());
+                    }
+                } else if kind.is_file() && file_name == name && entry.path() != old {
+                    found.push(entry.path());
+                }
+            }
+        }
+        level = next;
+    }
+    found
+}
+
+/// Follows font files that were moved or deleted outside Typeshelf. A deleted file that was
+/// active loses its activation record. A moved one is found again by name next to where it
+/// was and recognised by what is inside (same PostScript name, face and version); when exactly
+/// one file fits, the library font is pointed at it, keeping its favourite flag, collections
+/// and tags, and activated again as before.
+///
+/// Every call looks at the files recorded as active. `deep` also checks every font of the
+/// library. Fonts of the system, of other computers and of a shared package stay as they are.
+/// Returns whether anything changed.
+pub fn follow_files(state: &AppState, os: &activation::Activator, deep: bool) -> CmdResult<bool> {
+    let machine = machine(state);
+    let open = current(state);
+    let mut session = open.lock();
+
+    let gone: HashMap<String, Scope> = machine
+        .activation()?
+        .into_iter()
+        .filter(|(path, scope)| {
+            let path = Path::new(path);
+            *scope != Scope::None && !fonts::is_system_path(path) && volume_present(path) && !path.exists()
+        })
+        .collect();
+
+    let mut moved: Vec<(String, String)> = Vec::new();
+    if !session.read_only() && (deep || !gone.is_empty()) {
+        let shared = location::shared_by(&open.root).is_some();
+        let faces: Vec<Face> = session
+            .faces()?
+            .into_iter()
+            .filter(|f| {
+                let path = Path::new(&f.path);
+                !fonts::is_system_path(path) && f.imported_on.is_none() && !(shared && path.starts_with(&open.root))
+            })
+            .collect();
+        let missing: Vec<&Face> = if deep {
+            let present = fonts::parallel_map(&faces, |f| !volume_present(Path::new(&f.path)) || Path::new(&f.path).exists());
+            faces.iter().zip(present).filter(|(_, present)| !present).map(|(f, _)| f).collect()
+        } else {
+            faces.iter().filter(|f| gone.contains_key(&f.path)).collect()
+        };
+
+        let mut scanned: HashMap<PathBuf, Vec<Face>> = HashMap::new();
+        let mut ops = Vec::new();
+        for face in missing {
+            let mut fits = Vec::new();
+            for candidate in find_nearby(Path::new(&face.path)) {
+                let found = scanned.entry(candidate.clone()).or_insert_with(|| fonts::scan(&candidate, now()).unwrap_or_default());
+                let same = found.iter().find(|f| f.ps_name == face.ps_name && f.face_index == face.face_index && f.version == face.version);
+                if let Some(same) = same {
+                    fits.push(same.clone());
+                }
+            }
+            let [fit] = fits.as_slice() else { continue };
+            if session.path_in_use(&fit.path)? {
+                continue;
+            }
+            ops.push(session.repoint_op(&face.id, fit));
+            moved.push((face.path.clone(), fit.path.clone()));
+        }
+        // Written before the activation moves: a refused write leaves everything as it was.
+        session.commit(ops)?;
+    }
+
+    let mut changed = !moved.is_empty();
+    let mut handled = HashSet::new();
+    for (old, new) in moved {
+        let scope = machine.scope_of(&old)?;
+        if scope != Scope::None {
+            let _ = (os.off)(Path::new(&old), scope);
+            machine.set_scope(&old, Scope::None)?;
+            match (os.on)(Path::new(&new), scope) {
+                Ok(()) => machine.set_scope(&new, scope)?,
+                Err(e) => eprintln!("{e}"),
+            }
+        }
+        handled.insert(old);
+    }
+    for (path, scope) in gone {
+        if handled.contains(&path) {
+            continue;
+        }
+        // Whatever the OS still holds is a stale registration: the error does not matter.
+        let _ = (os.off)(Path::new(&path), scope);
+        machine.set_scope(&path, Scope::None)?;
+        changed = true;
+    }
+    if changed {
+        activation::finish_batch();
+    }
+    Ok(changed)
+}
+
 /// Runs a library change off the main thread: it reads or copies a whole folder.
 async fn blocking<T: Send + 'static>(app: AppHandle, work: impl FnOnce(&AppState) -> CmdResult<T> + Send + 'static) -> CmdResult<T> {
     tauri::async_runtime::spawn_blocking(move || work(&app.state::<AppState>())).await.map_err(|e| e.to_string())?
@@ -183,17 +321,27 @@ pub fn set_view_only(state: State<AppState>, id: String, enabled: bool) -> CmdRe
 
 #[tauri::command]
 pub async fn sync_library(app: AppHandle) -> CmdResult<bool> {
-    blocking(app, |state| sync(state, &activation::Activator::SYSTEM)).await
+    // Coming back to the window is also when files moved in the Finder are looked for.
+    blocking(app, |state| {
+        let os = &activation::Activator::SYSTEM;
+        Ok(sync(state, os)? | follow_files(state, os, true)?)
+    })
+    .await
 }
 
 /// Looks for changes from other computers every few seconds and tells the interface.
 pub fn watch(app: AppHandle) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(10));
-        match sync(&app.state::<AppState>(), &activation::Activator::SYSTEM) {
-            Ok(true) => drop(app.emit("library-changed", ())),
-            Ok(false) => {}
-            Err(e) => eprintln!("{e}"),
+    std::thread::spawn(move || {
+        for tick in 1u32.. {
+            std::thread::sleep(Duration::from_secs(10));
+            let (state, os) = (app.state::<AppState>(), &activation::Activator::SYSTEM);
+            // Active files every time; all the fonts of the library about once a minute.
+            let outcome = sync(&state, os).and_then(|synced| Ok(follow_files(&state, os, tick % 6 == 0)? | synced));
+            match outcome {
+                Ok(true) => drop(app.emit("library-changed", ())),
+                Ok(false) => {}
+                Err(e) => eprintln!("{e}"),
+            }
         }
     });
 }
@@ -309,5 +457,147 @@ mod tests {
         assert_eq!(list(&state).unwrap().len(), 1);
         assert!(data.join("Second.typeshelf").is_dir(), "forgetting never deletes the folder");
         let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// A font of the system copied to `path`, imported by reference into the open library.
+    fn import_copy(state: &AppState, path: &Path) -> Option<Face> {
+        let source = [
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "C:\\Windows\\Fonts\\arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|p| p.exists())?;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::copy(source, path).unwrap();
+        let mut faces = fonts::scan(path, 1).unwrap();
+        faces[0].path = path.to_string_lossy().into_owned();
+        current(state).lock().add_faces(&faces[..1]).unwrap();
+        Some(current(state).lock().faces().unwrap().remove(0))
+    }
+
+    type Calls = RefCell<Vec<String>>;
+
+    fn log<'a>(calls: &'a Calls) -> impl Fn(&Path, Scope) -> Result<(), String> + 'a {
+        move |p: &Path, _: Scope| {
+            calls.borrow_mut().push(p.to_string_lossy().into_owned());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_deleted_active_file_loses_its_activation() {
+        let data = std::env::temp_dir().join(format!("typeshelf-gone-{}", uuid::Uuid::new_v4()));
+        let state = AppState::for_tests(&data);
+        let Some(face) = import_copy(&state, &data.join("Fonts").join("A").join("Font.ttf")) else { return };
+        machine(&state).set_scope(&face.path, Scope::Persistent).unwrap();
+        let (on, off) = (Calls::default(), Calls::default());
+        let (on_fn, off_fn) = (log(&on), log(&off));
+        let os = activation::Activator { on: &on_fn, off: &off_fn };
+
+        assert!(!follow_files(&state, &os, true).unwrap(), "nothing moved: nothing to do");
+        std::fs::remove_dir_all(data.join("Fonts")).unwrap();
+        assert!(follow_files(&state, &os, false).unwrap());
+        assert_eq!(machine(&state).scope_of(&face.path).unwrap(), Scope::None);
+        assert_eq!(off.borrow().as_slice(), std::slice::from_ref(&face.path));
+        assert!(on.borrow().is_empty());
+        // The font stays in the library, shown as unavailable.
+        assert_eq!(current(&state).lock().faces().unwrap().len(), 1);
+        assert!(!follow_files(&state, &os, true).unwrap());
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn a_moved_file_is_found_again_and_activated_as_before() {
+        let data = std::env::temp_dir().join(format!("typeshelf-moved-{}", uuid::Uuid::new_v4()));
+        let state = AppState::for_tests(&data);
+        let old = data.join("Fonts").join("A").join("Font.ttf");
+        let Some(face) = import_copy(&state, &old) else { return };
+        current(&state).lock().commit(vec![Op::FaceStar { ids: vec![face.id.clone()], starred: true }]).unwrap();
+        machine(&state).set_scope(&face.path, Scope::Temporary).unwrap();
+        let (on, off) = (Calls::default(), Calls::default());
+        let (on_fn, off_fn) = (log(&on), log(&off));
+        let os = activation::Activator { on: &on_fn, off: &off_fn };
+
+        let new = data.join("Fonts").join("Elsewhere").join("Font.ttf");
+        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        assert!(follow_files(&state, &os, false).unwrap());
+        let new_path = new.to_string_lossy().into_owned();
+        let faces = current(&state).lock().faces().unwrap();
+        assert_eq!(
+            (faces.len(), faces[0].id.as_str(), faces[0].path.as_str(), faces[0].starred),
+            (1, face.id.as_str(), new_path.as_str(), true)
+        );
+        assert_eq!(machine(&state).scope_of(&new_path).unwrap(), Scope::Temporary);
+        assert_eq!(machine(&state).scope_of(&face.path).unwrap(), Scope::None);
+        assert_eq!((on.borrow().as_slice(), off.borrow().as_slice()), (&[new_path.clone()][..], std::slice::from_ref(&face.path)));
+
+        // An inactive font is followed too, by the wider check only.
+        machine(&state).set_scope(&new_path, Scope::None).unwrap();
+        let newer = data.join("Fonts").join("Font.ttf");
+        std::fs::rename(&new, &newer).unwrap();
+        assert!(!follow_files(&state, &os, false).unwrap());
+        assert!(follow_files(&state, &os, true).unwrap());
+        assert_eq!(current(&state).lock().faces().unwrap()[0].path, newer.to_string_lossy());
+        assert_eq!(machine(&state).scope_of(&newer.to_string_lossy()).unwrap(), Scope::None);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn an_ambiguous_or_different_file_is_not_followed() {
+        let data = std::env::temp_dir().join(format!("typeshelf-ambiguous-{}", uuid::Uuid::new_v4()));
+        let state = AppState::for_tests(&data);
+        let old = data.join("Fonts").join("A").join("Font.ttf");
+        let Some(face) = import_copy(&state, &old) else { return };
+        let os = activation::Activator { on: &|_, _| Ok(()), off: &|_, _| Ok(()) };
+        machine(&state).set_scope(&face.path, Scope::Persistent).unwrap();
+        let copy = |to: &str| {
+            let to = data.join("Fonts").join(to).join("Font.ttf");
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(&old, &to).unwrap();
+        };
+        // Two copies fit: which one is meant is not guessed. The record is dropped all the same.
+        copy("B");
+        copy("C");
+        std::fs::remove_file(&old).unwrap();
+        assert!(follow_files(&state, &os, true).unwrap());
+        assert_eq!(current(&state).lock().faces().unwrap()[0].path, face.path);
+        assert_eq!(machine(&state).scope_of(&face.path).unwrap(), Scope::None);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn view_only_libraries_are_not_repointed() {
+        let data = std::env::temp_dir().join(format!("typeshelf-viewonly-{}", uuid::Uuid::new_v4()));
+        let state = AppState::for_tests(&data);
+        let old = data.join("Fonts").join("A").join("Font.ttf");
+        let Some(face) = import_copy(&state, &old) else { return };
+        let os = activation::Activator { on: &|_, _| Ok(()), off: &|_, _| Ok(()) };
+        let id = current(&state).id.clone();
+        view_only(&state, &id, true).unwrap();
+        let new = data.join("Fonts").join("B").join("Font.ttf");
+        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        assert!(!follow_files(&state, &os, true).unwrap());
+        assert_eq!(current(&state).lock().faces().unwrap()[0].path, face.path);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn the_search_stays_near_the_old_place() {
+        let root = std::env::temp_dir().join(format!("typeshelf-near-{}", uuid::Uuid::new_v4()));
+        let old = root.join("Fonts").join("A").join("F.ttf");
+        for near in ["Fonts/B/F.ttf", "Fonts/B/C/F.ttf", "F.ttf", "Fonts/B/C/D/F.ttf", "Fonts/B/Other.ttf"] {
+            let path = root.join(near);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+        let mut found: Vec<String> =
+            find_nearby(&old).iter().map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/")).collect();
+        found.sort();
+        assert_eq!(found, ["Fonts/B/C/F.ttf", "Fonts/B/F.ttf"]);
+        let _ = std::fs::remove_dir_all(root);
     }
 }
