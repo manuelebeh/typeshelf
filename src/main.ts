@@ -364,6 +364,19 @@ const settings = {
   set pluginsAsk(v: boolean) {
     store("pluginsAsk", String(v));
   },
+  get fontFormat(): "any" | "otf" | "ttf" {
+    const v = stored("fontFormat", "any");
+    return v === "otf" || v === "ttf" ? v : "any";
+  },
+  set fontFormat(v: "any" | "otf" | "ttf") {
+    store("fontFormat", v);
+  },
+  get blockWebFonts() {
+    return stored("blockWebFonts", "true") !== "false";
+  },
+  set blockWebFonts(v: boolean) {
+    store("blockWebFonts", String(v));
+  },
   get pluginsFamily() {
     return stored("pluginsFamily", "false") === "true";
   },
@@ -802,6 +815,11 @@ function showPluginStatus(status: PluginApiStatus | null) {
         : (status.error ?? t("Starting…"));
 }
 
+/** Hands the font format preference and the web-font block to the backend. */
+function configureFonts() {
+  api.fontPreferences(settings.fontFormat, settings.blockWebFonts).catch(() => {});
+}
+
 async function configurePlugins() {
   try {
     showPluginStatus(await api.pluginApiConfig(settings.plugins, settings.pluginsGoogle, settings.pluginsFamily, settings.pluginsAsk));
@@ -972,6 +990,12 @@ function documentSummary(report: DocumentReport): string {
   return parts.join(" · ");
 }
 
+/** The backend words these in English: the web-font block is translated here. */
+const BLOCKED_REASON = "comes from a web cache or browser folder: web fonts are blocked (Settings › Library)";
+function localizeBlocked(message: string): string {
+  return message.includes(BLOCKED_REASON) ? message.replace(BLOCKED_REASON, t(BLOCKED_REASON)) : message;
+}
+
 function documentFontDetail(font: DocumentFont): string {
   if (font.state === "otherVersion") {
     return t("The document uses version {wanted}, this computer has {found}", {
@@ -979,7 +1003,7 @@ function documentFontDetail(font: DocumentFont): string {
       found: shortVersion(font.version),
     });
   }
-  if (font.state === "error") return font.message ?? "";
+  if (font.state === "error") return localizeBlocked(font.message ?? "");
   const parts = [];
   if (font.state === "activated") parts.push(font.source === "google" ? "Google Fonts" : t("From the library"));
   if (font.replaced) parts.push(t("replaces version {version}", { version: shortVersion(font.replaced) }));
@@ -1082,7 +1106,8 @@ async function googleInstall(name: string, activate: boolean) {
   render();
   toast(t("Downloading {name}…", { name }), false, 120_000);
   try {
-    const { paths } = await api.googleDownload(name);
+    const { paths, summary } = await api.googleDownload(name);
+    if (summary.blocked.length) toast(tn(summary.blocked.length, "{n} web font blocked", "{n} web fonts blocked"), true);
     const errors = activate && paths.length ? await api.setActivation(paths, "persistent") : [];
     if (errors.length) toast(errors.join("\n"), true);
     else if (activate) toast(tn(paths.length, "{name}: {n} style installed and active", "{name}: {n} styles installed and active", { name }));
@@ -1246,7 +1271,12 @@ async function importPaths(paths: string[]) {
   if (summary.versions) parts.push(tn(summary.versions, "{n} new version kept", "{n} new versions kept"));
   if (summary.skipped) parts.push(t("{n} already present", { n: summary.skipped }));
   if (summary.failures.length) parts.push(t("{n} unreadable", { n: summary.failures.length }));
-  toast(parts.join(" · "), summary.imported + summary.versions === 0 && summary.failures.length > 0);
+  if (summary.switched) parts.push(tn(summary.switched, "{n} copy switched to the preferred format", "{n} copies switched to the preferred format"));
+  if (summary.blocked.length) parts.push(tn(summary.blocked.length, "{n} web font blocked", "{n} web fonts blocked"));
+  toast(
+    parts.join(" · "),
+    summary.imported + summary.versions === 0 && (summary.failures.length > 0 || summary.blocked.length > 0),
+  );
 }
 
 /** Copies installed font files into the library folder. */
@@ -3556,7 +3586,7 @@ function toast(message: string, error = false, duration = error ? 6000 : 3000) {
     [READ_ONLY_ERROR]: t("This library is view-only"),
     [UNREACHABLE_ERROR]: t("This library cannot be reached"),
   };
-  el.textContent = known[message] ?? message;
+  el.textContent = known[message] ?? localizeBlocked(message);
   el.classList.toggle("error", error);
   el.hidden = false;
   clearTimeout(toastTimer);
@@ -4419,6 +4449,8 @@ function wire() {
     $("#library-path").textContent = state.lib?.root ?? "";
     $<HTMLInputElement>("#setting-google").checked = settings.google;
     $<HTMLInputElement>("#setting-google-cjk").checked = settings.googleCjk;
+    $<HTMLSelectElement>("#setting-font-format").value = settings.fontFormat;
+    $<HTMLInputElement>("#setting-block-web").checked = settings.blockWebFonts;
     $<HTMLInputElement>("#setting-plugins").checked = settings.plugins;
     $<HTMLInputElement>("#setting-plugins-google").checked = settings.pluginsGoogle;
     $<HTMLInputElement>("#setting-plugins-google").disabled = !settings.plugins;
@@ -4504,6 +4536,14 @@ function wire() {
     const button = (e.target as HTMLElement).closest<HTMLButtonElement>("button");
     if (button?.dataset.pluginInstall) installPlugin(button.dataset.pluginInstall, button);
     else if (button?.dataset.pluginRemove) removePlugin(button.dataset.pluginRemove, button);
+  });
+  $<HTMLSelectElement>("#setting-font-format").addEventListener("change", (e) => {
+    settings.fontFormat = (e.target as HTMLSelectElement).value as "any" | "otf" | "ttf";
+    configureFonts();
+  });
+  $<HTMLInputElement>("#setting-block-web").addEventListener("change", (e) => {
+    settings.blockWebFonts = (e.target as HTMLInputElement).checked;
+    configureFonts();
   });
   $<HTMLInputElement>("#setting-plugins-google").addEventListener("change", (e) => {
     settings.pluginsGoogle = (e.target as HTMLInputElement).checked;
@@ -4603,6 +4643,7 @@ async function start() {
   wire();
   await reload();
   loadSystemFonts();
+  configureFonts();
   configurePlugins();
   // Not right at the start: the library and the plugins come first.
   window.setTimeout(maybeCheckForUpdate, 10_000);

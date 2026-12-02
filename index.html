@@ -189,6 +189,21 @@
             </div>
           </div>
           <div class="form-row">
+            <span class="form-label" data-i18n>Formats</span>
+            <div class="form-field">
+              <label class="check"><span data-i18n>Preferred format</span>
+                <select id="setting-font-format">
+                  <option value="any" data-i18n>Any</option>
+                  <option value="otf" data-i18n>OpenType (.otf)</option>
+                  <option value="ttf" data-i18n>TrueType (.ttf)</option>
+                </select>
+              </label>
+              <p class="hint" data-i18n>When a font exists in several formats, this one is activated and kept first.</p>
+              <label class="check"><input id="setting-block-web" type="checkbox" /> <span data-i18n>Block web fonts</span></label>
+              <p class="hint" data-i18n>Keeps out fonts found in browser caches and profiles or in web-font folders: they are neither imported nor activated.</p>
+            </div>
+          </div>
+          <div class="form-row">
             <span class="form-label" data-i18n>Folder</span>
             <div class="form-field">
               <button type="button" id="reveal-library" data-i18n>Show in Finder / file explorer</button>
