@@ -159,6 +159,8 @@ export interface ImportSummary {
   skipped: number;
   /** Files kept out because they come from the web (browser caches, web-font folders). */
   blocked: string[];
+  /** Entries whose default copy now is the same version in the preferred format. */
+  switched: number;
   failures: string[];
 }
 

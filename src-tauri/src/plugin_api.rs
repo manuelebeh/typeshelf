@@ -677,8 +677,8 @@ fn pick_copy_in<'a>(
     active: impl Fn(&Face) -> bool,
     preference: formats::Preference,
 ) -> Option<&'a Face> {
-    // The right version first; of those, a copy already on stays; then the preferred format.
-    let score = |f: &Face| (versions::fit(wanted, f.version.as_deref()), active(f), formats::rank(Path::new(&f.path), preference));
+    // The right version first; of those, the preferred format; then a copy already on.
+    let score = |f: &Face| (versions::fit(wanted, f.version.as_deref()), formats::rank(Path::new(&f.path), preference), active(f));
     copies.iter().copied().reduce(|best, face| if score(face) > score(best) { face } else { best })
 }
 
@@ -776,14 +776,18 @@ fn choose(state: &AppState, wanted: &Wanted, library: &[Face], scan: &[Face], sy
     };
     let mismatch = differs(version, face);
     // Another version is only turned off for a copy that is surely the right one, or as good.
-    let others = match version {
-        Some(_) if !mismatch => found
+    // So is a copy of the same version in a format that is not the preferred one.
+    let preference = formats::preferred();
+    let rank = |f: &Face| formats::rank(Path::new(&f.path), preference);
+    let others = match () {
+        _ if mismatch => Vec::new(),
+        _ => found
             .managed
             .iter()
-            .filter(|f| f.path != face.path && active(f) && differs(version, f))
+            .filter(|f| f.path != face.path && active(f))
+            .filter(|f| (version.is_some() && differs(version, f)) || (preference != formats::Preference::Any && rank(f) < rank(face)))
             .map(|f| (f.path.clone(), f.version.clone()))
             .collect(),
-        _ => Vec::new(),
     };
     let message = mismatch.then(|| {
         let (asked, got) = (version.and_then(versions::key).unwrap_or_default(), face.version.as_deref().and_then(versions::key));
@@ -1258,9 +1262,10 @@ mod tests {
         assert_eq!(pick(Some("1.0"), "", OpenType), "/f/A.otf");
         assert_eq!(pick(Some("1.0"), "", TrueType), "/f/A.ttf");
         assert_eq!(pick(Some("1.0"), "", Any), "/f/A.ttf", "first found without a preference");
-        // The version still comes first, and a copy already on stays.
+        // The version still comes first, then the format, then a copy already on.
         assert_eq!(pick(Some("0.5"), "", TrueType), "/f/Old.otf");
-        assert_eq!(pick(Some("1.0"), "/f/A.ttf", OpenType), "/f/A.ttf");
+        assert_eq!(pick(Some("1.0"), "/f/A.ttf", OpenType), "/f/A.otf", "the preferred format wins over an active copy");
+        assert_eq!(pick(Some("1.0"), "/f/A.ttf", Any), "/f/A.ttf");
     }
 
     #[test]
@@ -1275,17 +1280,22 @@ mod tests {
     }
 
     fn two_versions(ps_name: &str) -> (AppState, [String; 2]) {
+        two_copies(ps_name, [("Version 1.000", "v1.ttf"), ("Version 2.000;PS 2.0", "v2.ttf")])
+    }
+
+    /// Two copies of one font, each in a library of its own.
+    fn two_copies(ps_name: &str, copies: [(&str, &str); 2]) -> (AppState, [String; 2]) {
         let data = std::env::temp_dir().join(format!("typeshelf-api-{}", uuid::Uuid::new_v4()));
         let state = AppState::for_tests(&data);
-        let add = |version: &str, file: &str| {
+        let add = |(version, file): (&str, &str)| {
             let path = current(&state).fonts_dir().join(file);
             std::fs::write(&path, b"font").unwrap();
             current(&state).lock().add_faces(&[face(&path, ps_name, version)]).unwrap();
             path.to_string_lossy().into_owned()
         };
-        let first = add("Version 1.000", "v1.ttf");
+        let first = add(copies[0]);
         crate::libraries::create(&state, data.join("Other")).unwrap();
-        let second = add("Version 2.000;PS 2.0", "v2.ttf");
+        let second = add(copies[1]);
         (state, [first, second])
     }
 
@@ -1333,6 +1343,26 @@ mod tests {
         assert_eq!((other.status, other.version_mismatch, other.replaced), ("active", true, None));
         assert!(other.message.unwrap().contains("version 3"));
         assert_eq!(scope_of(&state, &v2), Scope::Temporary);
+    }
+
+    /// Changes the process-wide preference: no other test may depend on it meanwhile.
+    #[test]
+    fn activation_moves_to_the_preferred_format_of_the_same_version() {
+        let name = "TypeshelfFormats-Regular";
+        let (state, [ttf, otf]) = two_copies(name, [("Version 1.000", "f.ttf"), ("Version 1.000", "f.otf")]);
+        let on = |fonts: &[Wanted]| activate_with(&state, &NOTHING, fonts, Scope::Temporary, false).remove(0);
+
+        formats::configure("ttf", true);
+        assert_eq!(on(&[Wanted::named(name)]).status, "activated");
+        assert_eq!((scope_of(&state, &ttf), scope_of(&state, &otf)), (Scope::Temporary, Scope::None));
+
+        formats::configure("otf", true);
+        let result = on(&[Wanted::named(name)]);
+        assert_eq!((result.status, result.replaced.is_some()), ("activated", true));
+        assert_eq!((scope_of(&state, &ttf), scope_of(&state, &otf)), (Scope::None, Scope::Temporary));
+        // Already the preferred one: nothing more to do.
+        assert_eq!(on(&[Wanted::named(name)]).status, "active");
+        formats::configure("any", true);
     }
 
     #[test]

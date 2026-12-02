@@ -1097,7 +1097,8 @@ async function googleInstall(name: string, activate: boolean) {
   render();
   toast(t("Downloading {name}…", { name }), false, 120_000);
   try {
-    const { paths } = await api.googleDownload(name);
+    const { paths, summary } = await api.googleDownload(name);
+    if (summary.blocked.length) toast(tn(summary.blocked.length, "{n} web font blocked", "{n} web fonts blocked"), true);
     const errors = activate && paths.length ? await api.setActivation(paths, "persistent") : [];
     if (errors.length) toast(errors.join("\n"), true);
     else if (activate) toast(tn(paths.length, "{name}: {n} style installed and active", "{name}: {n} styles installed and active", { name }));
@@ -1258,6 +1259,7 @@ async function importPaths(paths: string[]) {
   if (summary.versions) parts.push(tn(summary.versions, "{n} new version kept", "{n} new versions kept"));
   if (summary.skipped) parts.push(t("{n} already present", { n: summary.skipped }));
   if (summary.failures.length) parts.push(t("{n} unreadable", { n: summary.failures.length }));
+  if (summary.switched) parts.push(tn(summary.switched, "{n} copy switched to the preferred format", "{n} copies switched to the preferred format"));
   if (summary.blocked.length) parts.push(tn(summary.blocked.length, "{n} web font blocked", "{n} web fonts blocked"));
   toast(
     parts.join(" · "),

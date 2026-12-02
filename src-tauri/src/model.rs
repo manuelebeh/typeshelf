@@ -203,6 +203,8 @@ pub struct ImportSummary {
     pub skipped: usize,
     /// Files kept out because they come from the web (browser caches, web-font folders).
     pub blocked: Vec<String>,
+    /// Entries whose default copy now is the same version in the preferred format.
+    pub switched: usize,
     pub failures: Vec<String>,
 }
 

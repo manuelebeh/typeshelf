@@ -251,6 +251,10 @@ async fn import_paths(app: AppHandle, paths: Vec<String>, copy: bool) -> CmdResu
 }
 
 fn import_blocking(state: &AppState, paths: Vec<String>, copy: bool) -> CmdResult<ImportSummary> {
+    import_preferring(state, paths, copy, formats::preferred())
+}
+
+fn import_preferring(state: &AppState, paths: Vec<String>, copy: bool, preference: formats::Preference) -> CmdResult<ImportSummary> {
     let library = current(state);
     let mut known = {
         let session = library.lock();
@@ -261,13 +265,15 @@ fn import_blocking(state: &AppState, paths: Vec<String>, copy: bool) -> CmdResul
     };
     let mut summary = ImportSummary::default();
     let mut pending = Vec::new();
+    // Library entries whose default copy gives way to a copy in the preferred format.
+    let mut switches: Vec<(String, Face)> = Vec::new();
+    let mut library_faces: Option<Vec<Face>> = None;
     let added_at = now();
     let inputs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
 
     // Parsed in parallel; what is kept and copied is still decided file after file.
     let mut files = fonts::font_files(&inputs);
     // Copies in the preferred format go first: of two files of one version, the first is kept.
-    let preference = formats::preferred();
     files.sort_by_key(|f| std::cmp::Reverse(formats::rank(f, preference)));
     let scans = fonts::parallel_map(&files, |file| fonts::scan(file, added_at));
     for (file, scanned) in files.into_iter().zip(scans) {
@@ -296,11 +302,30 @@ fn import_blocking(state: &AppState, paths: Vec<String>, copy: bool) -> CmdResul
             .cloned()
             .collect();
         summary.skipped += scanned.len() - fresh.len();
-        if fresh.is_empty() {
+        // A duplicate of a version already kept, but in the preferred format: it becomes the
+        // default copy, unless the kept one is on (it stays until it is turned off).
+        let wants_switch = formats::rank(&file, preference) == 1 && fresh.len() < scanned.len();
+        let mut switch: Vec<Face> = Vec::new();
+        if wants_switch {
+            let faces = library_faces.get_or_insert_with(|| library.lock().faces().unwrap_or_default());
+            for dup in scanned.iter().filter(|f| !fresh.iter().any(|n| n.id == f.id)) {
+                let kept = faces.iter().find(|k| {
+                    k.ps_name == dup.ps_name
+                        && versions::fit(k.version.as_deref(), dup.version.as_deref()) == versions::Fit::Exact
+                        && formats::rank(Path::new(&k.path), preference) == 0
+                        && !switches.iter().any(|(id, _)| *id == k.id)
+                });
+                if let Some(kept) = kept.filter(|k| machine(state).scope_of(&k.path).unwrap_or(Scope::None) == Scope::None) {
+                    switch.push(Face { id: kept.id.clone(), ..dup.clone() });
+                }
+            }
+        }
+        if fresh.is_empty() && switch.is_empty() {
             continue;
         }
+        let first = fresh.first().or(switch.first()).map(|f| f.family.clone()).unwrap_or_default();
         let final_path = if should_copy(&library.root, &file, copy) {
-            match copy_into_library(&library.fonts_dir(), &file, &fresh[0].family) {
+            match copy_into_library(&library.fonts_dir(), &file, &first) {
                 Ok(p) => p,
                 Err(_) => {
                     summary.failures.push(file_name(&file));
@@ -315,6 +340,16 @@ fn import_blocking(state: &AppState, paths: Vec<String>, copy: bool) -> CmdResul
             known.entry(face.ps_name.clone()).or_default().push(face.version.clone());
         }
         pending.extend(fresh);
+        for mut face in switch {
+            face.path = final_path.to_string_lossy().into_owned();
+            switches.push((face.id.clone(), face));
+        }
+    }
+    if !switches.is_empty() {
+        let mut session = library.lock();
+        let ops: Vec<Op> = switches.iter().map(|(id, face)| session.repoint_op(id, face)).collect();
+        session.commit(ops)?;
+        summary.switched = switches.len();
     }
     let added = library.lock().add_faces(&pending)?;
     (summary.imported, summary.versions) = (added.fonts, added.versions);
@@ -1400,6 +1435,36 @@ mod tests {
         fs::copy(&font, cache.join("f_000001.ttf")).unwrap();
         let summary = import_blocking(&state, vec![cache.to_string_lossy().into_owned()], false).unwrap();
         assert_eq!((summary.imported, summary.blocked), (0, vec!["f_000001.ttf".to_string()]));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// A duplicate of a version already kept, in the preferred format, becomes its default copy.
+    #[test]
+    fn import_switches_a_duplicate_to_the_preferred_format() {
+        let candidates = [
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "C:\\Windows\\Fonts\\arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ];
+        let Some(font) = candidates.iter().map(PathBuf::from).find(|p| p.exists()) else {
+            return;
+        };
+        let root = temp_root("prefer");
+        let state = AppState::for_tests(&root);
+        let source = root.join("source");
+        fs::create_dir_all(&source).unwrap();
+        let (ttf, otf) = (source.join("a.ttf"), source.join("a.otf"));
+        fs::copy(&font, &ttf).unwrap();
+        fs::copy(&font, &otf).unwrap();
+        let path = |p: &Path| vec![p.to_string_lossy().into_owned()];
+        let first = import_preferring(&state, path(&ttf), false, formats::Preference::OpenType).unwrap();
+        assert_eq!((first.imported > 0, first.switched), (true, 0));
+        let second = import_preferring(&state, path(&otf), false, formats::Preference::OpenType).unwrap();
+        assert_eq!((second.imported, second.switched), (0, first.imported));
+        assert!(library_blocking(&state).unwrap().faces.iter().all(|f| f.path == otf.to_string_lossy()));
+        // Without a preference, the second copy is a plain duplicate.
+        let again = import_preferring(&state, path(&ttf), false, formats::Preference::Any).unwrap();
+        assert_eq!((again.imported, again.switched), (0, 0));
         let _ = fs::remove_dir_all(root);
     }
 

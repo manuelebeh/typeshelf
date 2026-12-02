@@ -90,6 +90,8 @@ export const fr: Record<string, string> = {
   "{n} unreadable": "{n} illisible(s)",
   "{n} web font blocked": "{n} police web bloquée",
   "{n} web fonts blocked": "{n} polices web bloquées",
+  "{n} copy switched to the preferred format": "{n} copie passée au format préféré",
+  "{n} copies switched to the preferred format": "{n} copies passées au format préféré",
   "Formats": "Formats",
   "Preferred format": "Format préféré",
   "Any": "Indifférent",
