@@ -1676,6 +1676,9 @@ pub fn run() {
         RunEvent::Exit => reset_temporary(&handle.state::<AppState>()),
         #[cfg(target_os = "macos")]
         RunEvent::Opened { urls } => request_open(handle, urls.iter().filter_map(|u| u.to_file_path().ok())),
+        // Opened again from the Dock, Finder or Spotlight while the window is hidden in the menu bar.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { has_visible_windows, .. } if !has_visible_windows => tray::show(handle),
         _ => {}
     });
 }
