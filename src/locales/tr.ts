@@ -743,4 +743,8 @@ export const tr: Record<string, string> = {
   "Ligature word": "Ligatür sözcüğü",
   "Character": "Karakter",
   "Copied": "Kopyalandı",
+  "{n} Type 1 font will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert it?": "{n} Type 1 yazı tipi içe aktarılmak üzere OpenType'a dönüştürülecek. Dönüştürme anahatları ve adları korur, ancak hinting'i kaybeder; bu yüzden metin ekranda daha az keskin görünebilir. Dönüştürülsün mü?",
+  "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?": "{n} Type 1 yazı tipi içe aktarılmak üzere OpenType'a dönüştürülecek. Dönüştürme anahatları ve adları korur, ancak hinting'i kaybeder; bu yüzden metin ekranda daha az keskin görünebilir. Dönüştürülsün mü?",
+  "Convert": "Dönüştür",
+  "Skip them": "Atla",
 };

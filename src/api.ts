@@ -447,8 +447,10 @@ export const api = {
   takePendingOpen: () => invoke<string[]>("take_pending_open"),
   deactivateAll: () => invoke<string[]>("deactivate_all"),
   systemFonts: () => invoke<Face[]>("system_fonts"),
-  importPaths: (paths: string[], copy: boolean, collections = false) =>
-    invoke<ImportSummary>("import_paths", { paths, copy, collections }),
+  importPaths: (paths: string[], copy: boolean, collections = false, convertType1 = true) =>
+    invoke<ImportSummary>("import_paths", { paths, copy, collections, convertType1 }),
+  /** What an import would convert: asked about before it starts. */
+  importPreview: (paths: string[]) => invoke<{ type1: number }>("import_preview", { paths }),
   takePendingImport: () => invoke<string[]>("take_pending_import"),
   removeFamilies: (families: string[]) => invoke<string[]>("remove_families", { families }),
   setActivation: (paths: string[], scope: Scope) => invoke<string[]>("set_activation", { paths, scope }),

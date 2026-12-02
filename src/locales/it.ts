@@ -743,4 +743,8 @@ export const it: Record<string, string> = {
   "Ligature word": "Parola della legatura",
   "Character": "Carattere",
   "Copied": "Copiato",
+  "{n} Type 1 font will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert it?": "{n} font Type 1 verrà convertito in OpenType per essere importato. La conversione mantiene i contorni e i nomi, ma perde l'hinting, quindi il testo può risultare meno nitido sullo schermo. Convertirlo?",
+  "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?": "{n} font Type 1 verranno convertiti in OpenType per essere importati. La conversione mantiene i contorni e i nomi, ma perde l'hinting, quindi il testo può risultare meno nitido sullo schermo. Convertirli?",
+  "Convert": "Converti",
+  "Skip them": "Ignorali",
 };

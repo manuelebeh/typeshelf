@@ -367,6 +367,7 @@ const commands: Record<string, (a: any) => unknown> = {
   font_preferences: () => null,
   plugin_api_config: ({ enabled }: { enabled: boolean }) => ({ port: 47391, enabled, listening: true, error: null }),
   plugins_list: () => demoPlugins,
+  import_preview: () => ({ type1: 0 }),
   tray_config: () => null,
   autostart_get: () => false,
   autostart_set: () => null,

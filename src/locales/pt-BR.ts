@@ -743,4 +743,8 @@ export const ptBR: Record<string, string> = {
   "Ligature word": "Palavra da ligadura",
   "Character": "Caractere",
   "Copied": "Copiado",
+  "{n} Type 1 font will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert it?": "{n} fonte Type 1 será convertida para OpenType para ser importada. A conversão mantém os contornos e os nomes, mas perde o hinting, então o texto pode ficar menos nítido na tela. Convertê-la?",
+  "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?": "{n} fontes Type 1 serão convertidas para OpenType para serem importadas. A conversão mantém os contornos e os nomes, mas perde o hinting, então o texto pode ficar menos nítido na tela. Convertê-las?",
+  "Convert": "Converter",
+  "Skip them": "Ignorá-las",
 };

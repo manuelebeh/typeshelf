@@ -743,4 +743,8 @@ export const ja: Record<string, string> = {
   "Ligature word": "合字の語",
   "Character": "文字",
   "Copied": "コピーしました",
+  "{n} Type 1 font will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert it?": "Type 1 フォント {n} 個を、読み込むために OpenType に変換します。変換ではアウトラインと名前は保持されますが、ヒンティングは失われるため、画面上の文字が少しくっきりしなくなることがあります。変換しますか？",
+  "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?": "Type 1 フォント {n} 個を、読み込むために OpenType に変換します。変換ではアウトラインと名前は保持されますが、ヒンティングは失われるため、画面上の文字が少しくっきりしなくなることがあります。変換しますか？",
+  "Convert": "変換",
+  "Skip them": "スキップ",
 };

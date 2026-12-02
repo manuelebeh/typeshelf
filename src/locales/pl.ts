@@ -781,4 +781,9 @@ export const pl: Record<string, string> = {
   "{n} of {total} families|few": "{n} z {total} rodzin",
   "{n} names copied|few": "Skopiowano {n} nazwy",
   "{n} symbols|few": "{n} symbole",
+  "{n} Type 1 font will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert it?": "{n} czcionka Type 1 zostanie przekonwertowana na OpenType, aby ją zaimportować. Konwersja zachowuje kontury i nazwy, ale traci hinting, więc tekst na ekranie może wyglądać mniej wyraźnie. Przekonwertować?",
+  "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?": "{n} czcionek Type 1 zostanie przekonwertowanych na OpenType, aby je zaimportować. Konwersja zachowuje kontury i nazwy, ale traci hinting, więc tekst na ekranie może wyglądać mniej wyraźnie. Przekonwertować?",
+  "Convert": "Konwertuj",
+  "Skip them": "Pomiń",
+  "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?|few": "{n} czcionki Type 1 zostaną przekonwertowane na OpenType, aby je zaimportować. Konwersja zachowuje kontury i nazwy, ale traci hinting, więc tekst na ekranie może wyglądać mniej wyraźnie. Przekonwertować?",
 };

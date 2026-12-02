@@ -781,4 +781,9 @@ export const uk: Record<string, string> = {
   "{n} of {total} families|few": "{n} із {total} родин",
   "{n} names copied|few": "Скопійовано {n} назви",
   "{n} symbols|few": "{n} символи",
+  "{n} Type 1 font will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert it?": "{n} шрифт Type 1 буде перетворено на OpenType для імпорту. Перетворення зберігає контури та назви, але втрачає хінтинг, тому текст на екрані може виглядати менш чітким. Перетворити?",
+  "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?": "{n} шрифтів Type 1 буде перетворено на OpenType для імпорту. Перетворення зберігає контури та назви, але втрачає хінтинг, тому текст на екрані може виглядати менш чітким. Перетворити?",
+  "Convert": "Перетворити",
+  "Skip them": "Пропустити",
+  "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?|few": "{n} шрифти Type 1 буде перетворено на OpenType для імпорту. Перетворення зберігає контури та назви, але втрачає хінтинг, тому текст на екрані може виглядати менш чітким. Перетворити?",
 };

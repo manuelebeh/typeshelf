@@ -743,4 +743,8 @@ export const zhHans: Record<string, string> = {
   "Ligature word": "连字词",
   "Character": "字符",
   "Copied": "已复制",
+  "{n} Type 1 font will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert it?": "将把 {n} 个 Type 1 字体转换为 OpenType 以便导入。转换会保留轮廓和名称，但会丢失 hinting，因此文字在屏幕上可能显得不够清晰。要转换吗？",
+  "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?": "将把 {n} 个 Type 1 字体转换为 OpenType 以便导入。转换会保留轮廓和名称，但会丢失 hinting，因此文字在屏幕上可能显得不够清晰。要转换吗？",
+  "Convert": "转换",
+  "Skip them": "跳过",
 };

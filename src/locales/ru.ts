@@ -781,4 +781,9 @@ export const ru: Record<string, string> = {
   "{n} of {total} families|few": "{n} из {total} семейств",
   "{n} names copied|few": "Скопировано {n} имени",
   "{n} symbols|few": "{n} символа",
+  "{n} Type 1 font will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert it?": "{n} шрифт Type 1 будет преобразован в OpenType для импорта. Преобразование сохраняет контуры и названия, но теряет хинтинг, поэтому текст на экране может выглядеть менее чётким. Преобразовать?",
+  "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?": "{n} шрифтов Type 1 будут преобразованы в OpenType для импорта. Преобразование сохраняет контуры и названия, но теряет хинтинг, поэтому текст на экране может выглядеть менее чётким. Преобразовать?",
+  "Convert": "Преобразовать",
+  "Skip them": "Пропустить",
+  "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?|few": "{n} шрифта Type 1 будут преобразованы в OpenType для импорта. Преобразование сохраняет контуры и названия, но теряет хинтинг, поэтому текст на экране может выглядеть менее чётким. Преобразовать?",
 };

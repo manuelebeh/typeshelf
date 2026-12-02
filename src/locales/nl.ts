@@ -743,4 +743,8 @@ export const nl: Record<string, string> = {
   "Ligature word": "Ligatuurwoord",
   "Character": "Teken",
   "Copied": "Gekopieerd",
+  "{n} Type 1 font will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert it?": "{n} Type 1-lettertype wordt voor het importeren naar OpenType omgezet. De omzetting behoudt de contouren en de namen, maar verliest de hinting, waardoor tekst op het scherm minder scherp kan ogen. Omzetten?",
+  "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?": "{n} Type 1-lettertypen worden voor het importeren naar OpenType omgezet. De omzetting behoudt de contouren en de namen, maar verliest de hinting, waardoor tekst op het scherm minder scherp kan ogen. Omzetten?",
+  "Convert": "Omzetten",
+  "Skip them": "Overslaan",
 };
