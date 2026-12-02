@@ -147,8 +147,10 @@ pub fn sync(state: &AppState, os: &activation::Activator) -> CmdResult<bool> {
     Ok(true)
 }
 
-/// Entries looked at, in all, when searching for a file that moved.
+/// Entries looked at, in all, in each folder searched for a file that moved.
 const NEARBY_LIMIT: usize = 3000;
+/// Font files read, at most, to recognise one that was renamed.
+const RENAMED_LIMIT: usize = 40;
 
 /// Whether the drive or volume a file is on is mounted: a file on an unplugged drive is away,
 /// not gone.
@@ -158,14 +160,10 @@ fn volume_present(path: &Path) -> bool {
     }
     path.ancestors().last().is_none_or(Path::exists)
 }
-
-/// Files with the name of `old` near where it was: up to two folders deep below the folder
-/// that held its folder. Bounded, since it may run on a network drive.
-fn find_nearby(old: &Path) -> Vec<PathBuf> {
-    let (Some(name), Some(base)) = (old.file_name(), old.parent().and_then(Path::parent)) else {
-        return Vec::new();
-    };
-    let (mut found, mut seen) = (Vec::new(), 0usize);
+/// Calls `visit` on the files up to two folders below `base`, looking at no more than
+/// `NEARBY_LIMIT` entries: it may run on a network drive.
+fn walk(base: &Path, mut visit: impl FnMut(PathBuf)) {
+    let mut seen = 0usize;
     let mut level = vec![base.to_path_buf()];
     for depth in 0..3 {
         let mut next = Vec::new();
@@ -174,29 +172,66 @@ fn find_nearby(old: &Path) -> Vec<PathBuf> {
             for entry in entries.flatten() {
                 seen += 1;
                 if seen > NEARBY_LIMIT {
-                    return found;
+                    return;
                 }
                 let Ok(kind) = entry.file_type() else { continue };
-                let file_name = entry.file_name();
                 if kind.is_dir() {
-                    if depth < 2 && !file_name.to_string_lossy().starts_with('.') {
+                    if depth < 2 && !entry.file_name().to_string_lossy().starts_with('.') {
                         next.push(entry.path());
                     }
-                } else if kind.is_file() && file_name == name && entry.path() != old {
-                    found.push(entry.path());
+                } else if kind.is_file() {
+                    visit(entry.path());
                 }
             }
         }
         level = next;
     }
+}
+
+/// Where a file that moved may be: around its old place, and (`wide`) in the folders where
+/// files usually end up when moved by hand.
+fn search_roots(old: &Path, wide: bool) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = old.parent().and_then(Path::parent).map(Path::to_path_buf).into_iter().collect();
+    if wide {
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+        roots.extend(home.iter().flat_map(|h| ["Desktop", "Downloads", "Documents"].map(|d| h.join(d))));
+    }
+    roots
+}
+
+/// Files with the name of `old` near where it was, or in the folders of `extra`.
+fn find_nearby(old: &Path, extra: &[PathBuf]) -> Vec<PathBuf> {
+    let Some(name) = old.file_name() else { return Vec::new() };
+    let mut found: Vec<PathBuf> = Vec::new();
+    for root in search_roots(old, false).iter().chain(extra) {
+        walk(root, |path| {
+            if path.file_name() == Some(name) && path != old && !found.contains(&path) {
+                found.push(path);
+            }
+        });
+    }
     found
 }
 
-/// Follows font files that were moved or deleted outside Typeshelf. A deleted file that was
-/// active loses its activation record. A moved one is found again by name next to where it
-/// was and recognised by what is inside (same PostScript name, face and version); when exactly
-/// one file fits, the library font is pointed at it, keeping its favourite flag, collections
-/// and tags, and activated again as before.
+/// Other font files next to the old place: the file may have been renamed.
+fn find_renamed(old: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let Some(folder) = old.parent().and_then(Path::parent) else { return found };
+    walk(folder, |path| {
+        if found.len() < RENAMED_LIMIT && path != old && fonts::is_font_file(&path) {
+            found.push(path);
+        }
+    });
+    found
+}
+
+/// Follows font files that were moved, renamed or deleted outside Typeshelf. A deleted file
+/// that was active loses its activation record. A moved one is found again by name near where
+/// it was (or in Desktop, Downloads and Documents) and a renamed one among the font files
+/// there; either is recognised by what is inside (same PostScript name, face and version).
+/// When exactly one file fits, the library font is pointed at it, keeping its favourite flag,
+/// collections and tags, and activated again as before. Other versions of a font are followed
+/// the same way.
 ///
 /// Every call looks at the files recorded as active. `deep` also checks every font of the
 /// library. Fonts of the system, of other computers and of a shared package stay as they are.
@@ -218,41 +253,58 @@ pub fn follow_files(state: &AppState, os: &activation::Activator, deep: bool) ->
     let mut moved: Vec<(String, String)> = Vec::new();
     if !session.read_only() && (deep || !gone.is_empty()) {
         let shared = location::shared_by(&open.root).is_some();
-        let faces: Vec<Face> = session
-            .faces()?
-            .into_iter()
-            .filter(|f| {
-                let path = Path::new(&f.path);
-                !fonts::is_system_path(path) && f.imported_on.is_none() && !(shared && path.starts_with(&open.root))
-            })
-            .collect();
-        let missing: Vec<&Face> = if deep {
-            let present = fonts::parallel_map(&faces, |f| !volume_present(Path::new(&f.path)) || Path::new(&f.path).exists());
-            faces.iter().zip(present).filter(|(_, present)| !present).map(|(f, _)| f).collect()
+        let owned = |copy: &Face| {
+            let path = Path::new(&copy.path);
+            !fonts::is_system_path(path) && copy.imported_on.is_none() && !(shared && path.starts_with(&open.root))
+        };
+        // Each version of each font: the default one, then the others.
+        let copies: Vec<(usize, Face)> =
+            session.faces()?.into_iter().flat_map(|f| f.copies().enumerate().collect::<Vec<_>>()).filter(|(_, c)| owned(c)).collect();
+        let missing: Vec<&(usize, Face)> = if deep {
+            let present = fonts::parallel_map(&copies, |(_, c)| !volume_present(Path::new(&c.path)) || Path::new(&c.path).exists());
+            copies.iter().zip(present).filter(|(_, present)| !present).map(|(c, _)| c).collect()
         } else {
-            faces.iter().filter(|f| gone.contains_key(&f.path)).collect()
+            copies.iter().filter(|(_, c)| gone.contains_key(&c.path)).collect()
         };
 
+        let extra = if deep { search_roots(Path::new(""), true) } else { Vec::new() };
         let mut scanned: HashMap<PathBuf, Vec<Face>> = HashMap::new();
-        let mut ops = Vec::new();
-        for face in missing {
-            let mut fits = Vec::new();
-            for candidate in find_nearby(Path::new(&face.path)) {
-                let found = scanned.entry(candidate.clone()).or_insert_with(|| fonts::scan(&candidate, now()).unwrap_or_default());
-                let same = found.iter().find(|f| f.ps_name == face.ps_name && f.face_index == face.face_index && f.version == face.version);
-                if let Some(same) = same {
-                    fits.push(same.clone());
+        let mut taken = HashSet::new();
+        let (mut ops, mut readd) = (Vec::new(), Vec::new());
+        for (index, copy) in missing {
+            let old = Path::new(&copy.path);
+            let mut fits_in = |candidates: Vec<PathBuf>| -> Vec<Face> {
+                let mut fits = Vec::new();
+                for candidate in candidates {
+                    let found = scanned.entry(candidate.clone()).or_insert_with(|| fonts::scan(&candidate, now()).unwrap_or_default());
+                    let same =
+                        found.iter().find(|f| f.ps_name == copy.ps_name && f.face_index == copy.face_index && f.version == copy.version);
+                    fits.extend(same.cloned());
                 }
+                fits
+            };
+            let mut fits = fits_in(find_nearby(old, &extra));
+            if fits.is_empty() {
+                fits = fits_in(find_renamed(old));
             }
             let [fit] = fits.as_slice() else { continue };
-            if session.path_in_use(&fit.path)? {
+            if taken.contains(&fit.path) || session.path_in_use(&fit.path)? {
                 continue;
             }
-            ops.push(session.repoint_op(&face.id, fit));
-            moved.push((face.path.clone(), fit.path.clone()));
+            taken.insert(fit.path.clone());
+            if *index == 0 {
+                ops.push(session.repoint_op(&copy.id, fit));
+            } else {
+                ops.push(session.remove_version_op(&copy.id, &copy.path, copy.face_index));
+                readd.push(fit.clone());
+            }
+            moved.push((copy.path.clone(), fit.path.clone()));
         }
         // Written before the activation moves: a refused write leaves everything as it was.
         session.commit(ops)?;
+        if !readd.is_empty() {
+            session.add_faces(&readd)?;
+        }
     }
 
     let mut changed = !moved.is_empty();
@@ -269,8 +321,14 @@ pub fn follow_files(state: &AppState, os: &activation::Activator, deep: bool) ->
         }
         handled.insert(old);
     }
+    // A font of another library keeps its record: that library follows it when it is opened.
+    let elsewhere: HashSet<String> = if gone.keys().any(|p| !handled.contains(p)) {
+        manage::faces_elsewhere(&state.data_dir, &machine, &open.id)?.iter().flat_map(Face::paths).cloned().collect()
+    } else {
+        HashSet::new()
+    };
     for (path, scope) in gone {
-        if handled.contains(&path) {
+        if handled.contains(&path) || elsewhere.contains(&path) {
             continue;
         }
         // Whatever the OS still holds is a stale registration: the error does not matter.
@@ -332,11 +390,13 @@ pub async fn sync_library(app: AppHandle) -> CmdResult<bool> {
 /// Looks for changes from other computers every few seconds and tells the interface.
 pub fn watch(app: AppHandle) {
     std::thread::spawn(move || {
-        for tick in 1u32.. {
+        let mut tick = 0u32;
+        loop {
             std::thread::sleep(Duration::from_secs(10));
+            tick = tick.wrapping_add(1);
             let (state, os) = (app.state::<AppState>(), &activation::Activator::SYSTEM);
             // Active files every time; all the fonts of the library about once a minute.
-            let outcome = sync(&state, os).and_then(|synced| Ok(follow_files(&state, os, tick % 6 == 0)? | synced));
+            let outcome = sync(&state, os).and_then(|synced| Ok(follow_files(&state, os, tick.is_multiple_of(6))? | synced));
             match outcome {
                 Ok(true) => drop(app.emit("library-changed", ())),
                 Ok(false) => {}
@@ -595,9 +655,25 @@ mod tests {
             std::fs::write(path, b"x").unwrap();
         }
         let mut found: Vec<String> =
-            find_nearby(&old).iter().map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/")).collect();
+            find_nearby(&old, &[]).iter().map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/")).collect();
         found.sort();
         assert_eq!(found, ["Fonts/B/C/F.ttf", "Fonts/B/F.ttf"]);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_renamed_file_is_recognised_by_its_content() {
+        let data = std::env::temp_dir().join(format!("typeshelf-renamed-{}", uuid::Uuid::new_v4()));
+        let state = AppState::for_tests(&data);
+        let old = data.join("Fonts").join("A").join("Font.ttf");
+        let Some(face) = import_copy(&state, &old) else { return };
+        let os = activation::Activator { on: &|_, _| Ok(()), off: &|_, _| Ok(()) };
+        let new = data.join("Fonts").join("B").join("Other name.ttf");
+        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        assert!(follow_files(&state, &os, true).unwrap());
+        let faces = current(&state).lock().faces().unwrap();
+        assert_eq!((faces[0].id.as_str(), faces[0].path.as_str()), (face.id.as_str(), &*new.to_string_lossy()));
+        let _ = std::fs::remove_dir_all(data);
     }
 }
