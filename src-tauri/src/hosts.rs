@@ -376,6 +376,7 @@ static ENABLED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 const TICK: Duration = Duration::from_millis(2000);
 /// Scripts of an application that does not answer are given up on.
+#[cfg(any(target_os = "macos", windows))]
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(8);
 /// A document reported again even if nothing changed, so that its card stays fresh.
 const REFRESH: Duration = Duration::from_secs(30);
@@ -576,6 +577,7 @@ fn script(_: &str, _: Option<&str>) -> Result<String, String> {
 }
 
 /// A refusal of the user (Automation) is said plainly.
+#[cfg(any(target_os = "macos", windows))]
 fn friendly(error: &str) -> String {
     if error.contains("-1743") || error.contains("not allowed") {
         "Typeshelf is not allowed to control this application: allow it in System Settings › Privacy & Security › Automation".into()
