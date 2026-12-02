@@ -45,6 +45,9 @@ fn can_install() -> bool {
 
 #[tauri::command]
 pub async fn update_check(app: AppHandle, pending: State<'_, Pending>) -> CmdResult<Option<UpdateInfo>> {
+    if crate::policy::flag("updateCheck") == Some(false) {
+        return Err("Updates are managed by your organization".into());
+    }
     let found = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
     let info = found.as_ref().map(|u| UpdateInfo {
         version: u.version.clone(),
@@ -60,7 +63,7 @@ pub async fn update_check(app: AppHandle, pending: State<'_, Pending>) -> CmdRes
 /// Downloads and installs the update found by the last check, then restarts.
 #[tauri::command]
 pub async fn update_install(app: AppHandle, pending: State<'_, Pending>, on_progress: Channel<Progress>) -> CmdResult<()> {
-    if !can_install() {
+    if !can_install() || crate::policy::flag("updateCheck") == Some(false) {
         return Err("This copy of Typeshelf cannot update itself".into());
     }
     let update = pending.0.lock().unwrap_or_else(|p| p.into_inner()).clone().ok_or("There is no update to install")?;
