@@ -19,9 +19,9 @@ mod versions;
 
 use library::journal::Op;
 use library::{manage, OpenLibrary};
-use machine::MachineDb;
+use machine::{MachineDb, UsageEvent, Use};
 use model::{every_copy, Face, FaceDetails, ImportSummary, Library, Scope};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -463,7 +463,38 @@ struct FaceRef {
 /// see `subsets`.
 #[tauri::command]
 fn set_faces_activation(state: State<AppState>, faces: Vec<FaceRef>, scope: Scope) -> CmdResult<Vec<String>> {
-    activate_faces(&state, &activation::Activator::SYSTEM, faces, scope)
+    let wanted: BTreeSet<(String, u32)> = faces.iter().map(|f| (f.path.clone(), f.face_index)).collect();
+    let errors = activate_faces(&state, &activation::Activator::SYSTEM, faces, scope)?;
+    if scope != Scope::None && errors.is_empty() {
+        record_uses(&state, Use::Activated, "", |f| wanted.contains(&(f.path.clone(), f.face_index)));
+    }
+    Ok(errors)
+}
+
+/// Notes in the journal that the library fonts matching `wanted` were used, once per font. The journal
+/// is a convenience: failing to write it never fails what the user did.
+pub(crate) fn record_uses(state: &AppState, kind: Use, app: &str, wanted: impl Fn(&Face) -> bool) {
+    let Ok(faces) = current(state).lock().faces() else { return };
+    let at = now();
+    let mut seen = HashSet::new();
+    let events: Vec<UsageEvent> = every_copy(&faces)
+        .into_iter()
+        .filter(|f| wanted(f) && seen.insert(f.ps_name.clone()))
+        .map(|f| UsageEvent { ps_name: f.ps_name, family: f.family, kind, app: app.to_string(), at })
+        .collect();
+    record_usage(state, &events);
+}
+
+pub(crate) fn record_usage(state: &AppState, events: &[UsageEvent]) {
+    if let Err(e) = machine(state).record_usage(events) {
+        eprintln!("usage journal: {e}");
+    }
+}
+
+/// The last use of each font within `days`, most recent first.
+#[tauri::command]
+fn usage_recent(state: State<AppState>, days: u32) -> CmdResult<Vec<machine::UsageRow>> {
+    machine(&state).recent_usage(now() - i64::from(days) * 86400)
 }
 
 fn activate_faces(state: &AppState, os: &activation::Activator, faces: Vec<FaceRef>, scope: Scope) -> CmdResult<Vec<String>> {
@@ -515,7 +546,12 @@ fn activate_faces(state: &AppState, os: &activation::Activator, faces: Vec<FaceR
 
 #[tauri::command]
 fn set_activation(state: State<AppState>, paths: Vec<String>, scope: Scope) -> CmdResult<Vec<String>> {
-    activate_files(&state, &activation::Activator::SYSTEM, paths, scope)
+    let wanted: BTreeSet<String> = paths.iter().cloned().collect();
+    let errors = activate_files(&state, &activation::Activator::SYSTEM, paths, scope)?;
+    if scope != Scope::None && errors.is_empty() {
+        record_uses(&state, Use::Activated, "", |f| wanted.contains(&f.path));
+    }
+    Ok(errors)
 }
 
 /// Turns files on or off. Only one version of a font is on at a time: the files of the other
@@ -1125,6 +1161,7 @@ pub fn run() {
             remove_families,
             set_activation,
             set_faces_activation,
+            usage_recent,
             use_version,
             remove_version,
             deactivate_all,
