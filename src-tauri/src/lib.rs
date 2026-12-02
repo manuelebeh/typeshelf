@@ -3,6 +3,7 @@ mod bridge;
 mod db;
 mod documents;
 mod fonts;
+mod formats;
 mod google;
 mod insights;
 mod libraries;
@@ -250,6 +251,10 @@ async fn import_paths(app: AppHandle, paths: Vec<String>, copy: bool) -> CmdResu
 }
 
 fn import_blocking(state: &AppState, paths: Vec<String>, copy: bool) -> CmdResult<ImportSummary> {
+    import_preferring(state, paths, copy, formats::preferred())
+}
+
+fn import_preferring(state: &AppState, paths: Vec<String>, copy: bool, preference: formats::Preference) -> CmdResult<ImportSummary> {
     let library = current(state);
     let mut known = {
         let session = library.lock();
@@ -260,13 +265,22 @@ fn import_blocking(state: &AppState, paths: Vec<String>, copy: bool) -> CmdResul
     };
     let mut summary = ImportSummary::default();
     let mut pending = Vec::new();
+    // Library entries whose default copy gives way to a copy in the preferred format.
+    let mut switches: Vec<(String, Face)> = Vec::new();
+    let mut library_faces: Option<Vec<Face>> = None;
     let added_at = now();
     let inputs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
 
     // Parsed in parallel; what is kept and copied is still decided file after file.
-    let files = fonts::font_files(&inputs);
+    let mut files = fonts::font_files(&inputs);
+    // Copies in the preferred format go first: of two files of one version, the first is kept.
+    files.sort_by_key(|f| std::cmp::Reverse(formats::rank(f, preference)));
     let scans = fonts::parallel_map(&files, |file| fonts::scan(file, added_at));
     for (file, scanned) in files.into_iter().zip(scans) {
+        if formats::is_blocked(&file, "", "") {
+            summary.blocked.push(file_name(&file));
+            continue;
+        }
         let scanned = match scanned {
             Ok(f) if !f.is_empty() => f,
             _ => {
@@ -274,6 +288,11 @@ fn import_blocking(state: &AppState, paths: Vec<String>, copy: bool) -> CmdResul
                 continue;
             }
         };
+        let web = scanned.iter().any(|f| formats::is_blocked(&file, &f.ps_name, &f.full_name));
+        if web {
+            summary.blocked.push(file_name(&file));
+            continue;
+        }
         let mut fresh: Vec<_> = scanned
             .iter()
             .filter(|f| {
@@ -283,11 +302,30 @@ fn import_blocking(state: &AppState, paths: Vec<String>, copy: bool) -> CmdResul
             .cloned()
             .collect();
         summary.skipped += scanned.len() - fresh.len();
-        if fresh.is_empty() {
+        // A duplicate of a version already kept, but in the preferred format: it becomes the
+        // default copy, unless the kept one is on (it stays until it is turned off).
+        let wants_switch = formats::rank(&file, preference) == 1 && fresh.len() < scanned.len();
+        let mut switch: Vec<Face> = Vec::new();
+        if wants_switch {
+            let faces = library_faces.get_or_insert_with(|| library.lock().faces().unwrap_or_default());
+            for dup in scanned.iter().filter(|f| !fresh.iter().any(|n| n.id == f.id)) {
+                let kept = faces.iter().find(|k| {
+                    k.ps_name == dup.ps_name
+                        && versions::fit(k.version.as_deref(), dup.version.as_deref()) == versions::Fit::Exact
+                        && formats::rank(Path::new(&k.path), preference) == 0
+                        && !switches.iter().any(|(id, _)| *id == k.id)
+                });
+                if let Some(kept) = kept.filter(|k| machine(state).scope_of(&k.path).unwrap_or(Scope::None) == Scope::None) {
+                    switch.push(Face { id: kept.id.clone(), ..dup.clone() });
+                }
+            }
+        }
+        if fresh.is_empty() && switch.is_empty() {
             continue;
         }
+        let first = fresh.first().or(switch.first()).map(|f| f.family.clone()).unwrap_or_default();
         let final_path = if should_copy(&library.root, &file, copy) {
-            match copy_into_library(&library.fonts_dir(), &file, &fresh[0].family) {
+            match copy_into_library(&library.fonts_dir(), &file, &first) {
                 Ok(p) => p,
                 Err(_) => {
                     summary.failures.push(file_name(&file));
@@ -302,6 +340,16 @@ fn import_blocking(state: &AppState, paths: Vec<String>, copy: bool) -> CmdResul
             known.entry(face.ps_name.clone()).or_default().push(face.version.clone());
         }
         pending.extend(fresh);
+        for mut face in switch {
+            face.path = final_path.to_string_lossy().into_owned();
+            switches.push((face.id.clone(), face));
+        }
+    }
+    if !switches.is_empty() {
+        let mut session = library.lock();
+        let ops: Vec<Op> = switches.iter().map(|(id, face)| session.repoint_op(id, face)).collect();
+        session.commit(ops)?;
+        summary.switched = switches.len();
     }
     let added = library.lock().add_faces(&pending)?;
     (summary.imported, summary.versions) = (added.fonts, added.versions);
@@ -415,6 +463,10 @@ fn activate_files(state: &AppState, os: &activation::Activator, paths: Vec<Strin
     };
     let mut errors = Vec::new();
     for path in &paths {
+        if scope != Scope::None && plugin_api::is_blocked_path(path, &library) {
+            errors.push(format!("{}: {}", file_name(Path::new(path)), formats::BLOCKED_MESSAGE));
+            continue;
+        }
         // Fonts in the OS folders are always active: nothing to (un)register.
         if fonts::is_system_path(Path::new(path)) {
             continue;
@@ -870,6 +922,12 @@ async fn document_activate(app: AppHandle, client: String, document: Option<Stri
     .map_err(|e| e.to_string())?
 }
 
+/// The preferred format ("any", "otf" or "ttf") and whether web fonts are kept out.
+#[tauri::command]
+fn font_preferences(format: String, block_web: bool) {
+    formats::configure(&format, block_web);
+}
+
 #[tauri::command]
 fn plugin_api_status() -> plugin_api::ApiStatus {
     plugin_api::status()
@@ -1026,6 +1084,7 @@ pub fn run() {
             google_download,
             plugin_api_status,
             plugin_api_config,
+            font_preferences,
             document_activate,
             plugins_list,
             plugin_install,
@@ -1355,6 +1414,60 @@ mod tests {
         fs::remove_file(&files[0]).unwrap();
         mark_available(&mut library.faces);
         assert!(!library.faces[0].available);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// A font found in a browser cache or a web-font folder is refused, with its name.
+    #[test]
+    fn import_blocks_web_fonts() {
+        let candidates = [
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "C:\\Windows\\Fonts\\arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ];
+        let Some(font) = candidates.iter().map(PathBuf::from).find(|p| p.exists()) else {
+            return;
+        };
+        let root = temp_root("web");
+        let state = AppState::for_tests(&root);
+        let cache = root.join("Google").join("Chrome").join("Default").join("Cache");
+        fs::create_dir_all(&cache).unwrap();
+        fs::copy(&font, cache.join("f_000001.ttf")).unwrap();
+        let summary = import_blocking(&state, vec![cache.to_string_lossy().into_owned()], false).unwrap();
+        assert_eq!((summary.imported, summary.blocked), (0, vec!["f_000001.ttf".to_string()]));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// A duplicate of a version already kept, in the preferred format, becomes its default copy.
+    #[test]
+    fn import_switches_a_duplicate_to_the_preferred_format() {
+        let candidates = [
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "C:\\Windows\\Fonts\\arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ];
+        let Some(font) = candidates.iter().map(PathBuf::from).find(|p| p.exists()) else {
+            return;
+        };
+        let root = temp_root("prefer");
+        let state = AppState::for_tests(&root);
+        let source = root.join("source");
+        fs::create_dir_all(&source).unwrap();
+        let (ttf, otf) = (source.join("a.ttf"), source.join("a.otf"));
+        fs::copy(&font, &ttf).unwrap();
+        // The header says CFF, as the extension does.
+        let mut bytes = fs::read(&font).unwrap();
+        bytes[..4].copy_from_slice(b"OTTO");
+        fs::write(&otf, bytes).unwrap();
+        let path = |p: &Path| vec![p.to_string_lossy().into_owned()];
+        let first = import_preferring(&state, path(&ttf), false, formats::Preference::OpenType).unwrap();
+        assert_eq!((first.imported > 0, first.switched), (true, 0));
+        let second = import_preferring(&state, path(&otf), false, formats::Preference::OpenType).unwrap();
+        assert_eq!((second.imported, second.switched), (0, first.imported));
+        assert!(library_blocking(&state).unwrap().faces.iter().all(|f| f.path == otf.to_string_lossy()));
+        // Without a preference, the second copy is a plain duplicate.
+        let again = import_preferring(&state, path(&ttf), false, formats::Preference::Any).unwrap();
+        assert_eq!((again.imported, again.switched), (0, 0));
         let _ = fs::remove_dir_all(root);
     }
 

@@ -334,6 +334,7 @@ const commands: Record<string, (a: any) => unknown> = {
     return [];
   },
   plugin_api_status: () => ({ port: 47391, enabled: true, listening: true, error: null }),
+  font_preferences: () => null,
   plugin_api_config: ({ enabled }: { enabled: boolean }) => ({ port: 47391, enabled, listening: true, error: null }),
   plugins_list: () => demoPlugins,
   plugin_install: ({ id }: { id: string }) => {
@@ -424,7 +425,7 @@ const commands: Record<string, (a: any) => unknown> = {
     const known = new Set(faces.map((f) => f.psName));
     const added = systemFaces.filter((f) => paths.includes(f.path) && !known.has(f.psName));
     faces.push(...added.map((f) => ({ ...f, id: `demo-${++n}`, addedAt: Date.now() / 1000 })));
-    return { imported: added.length, versions: 0, skipped: paths.length - added.length, failures: [] };
+    return { imported: added.length, versions: 0, skipped: paths.length - added.length, blocked: [], switched: 0, failures: [] };
   },
   remove_families: ({ families }: { families: string[] }) => {
     for (let i = faces.length - 1; i >= 0; i--) if (families.includes(faces[i].family)) faces.splice(i, 1);

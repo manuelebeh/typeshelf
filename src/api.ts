@@ -157,6 +157,10 @@ export interface ImportSummary {
   /** Other versions of fonts already there. */
   versions: number;
   skipped: number;
+  /** Files kept out because they come from the web (browser caches, web-font folders). */
+  blocked: string[];
+  /** Entries whose default copy now is the same version in the preferred format. */
+  switched: number;
   failures: string[];
 }
 
@@ -394,6 +398,8 @@ export const api = {
   googleCatalog: (refresh: boolean) => invoke<GoogleCatalog>("google_catalog", { refresh }),
   googleDownload: (family: string) =>
     invoke<{ summary: ImportSummary; paths: string[] }>("google_download", { family }),
+  /** Preferred format of a font that exists in several, and whether web fonts are kept out. */
+  fontPreferences: (format: string, blockWeb: boolean) => invoke<void>("font_preferences", { format, blockWeb }),
   pluginApiStatus: () => invoke<PluginApiStatus>("plugin_api_status"),
   pluginApiConfig: (enabled: boolean, google: boolean, family: boolean, ask: boolean) =>
     invoke<PluginApiStatus>("plugin_api_config", { enabled, google, family, ask }),
