@@ -309,15 +309,18 @@ pub(crate) mod tests {
         let root = std::env::temp_dir().join(format!("typeshelf-subsets-{}", uuid::Uuid::new_v4()));
         let state = AppState::for_tests(&root);
         let catalog = crate::google::catalog(&root.join("cache.json"), true, 0).unwrap();
-        let family = catalog.families.iter().find(|f| f.family == "Lora").expect("Lora in the catalog");
-        let mut files = crate::google::download(family, &root.join("fonts")).unwrap();
-        // The upright style is the one turned on, as in the other real activation test: the
-        // download order is not stable.
-        files.sort_by_key(|f| f.to_string_lossy().contains("Italic"));
-        let fonts: Vec<Vec<u8>> = files.iter().take(2).map(|f| fs::read(f).unwrap()).collect();
+        // Fonts of their own: the other real activation test runs at the same time with Lora.
+        let files: Vec<PathBuf> = ["Pacifico", "Lobster"]
+            .iter()
+            .map(|name| {
+                let family = catalog.families.iter().find(|f| f.family == *name).expect("family in the catalog");
+                crate::google::download(family, &root.join("fonts").join(name)).unwrap().remove(0)
+            })
+            .collect();
+        let fonts: Vec<Vec<u8>> = files.iter().map(|f| fs::read(f).unwrap()).collect();
         assert_eq!(fonts.len(), 2);
-        let ps_names: Vec<String> = files.iter().take(2).map(|f| fonts::scan(f, 0).unwrap().remove(0).ps_name).collect();
-        let file = root.join("Lora.ttc");
+        let ps_names: Vec<String> = files.iter().map(|f| fonts::scan(f, 0).unwrap().remove(0).ps_name).collect();
+        let file = root.join("Collection.ttc");
         fs::write(&file, join(&fonts)).unwrap();
         let path = file.to_string_lossy().into_owned();
         assert_eq!(fonts::collection_faces(&file).unwrap().iter().map(|(_, n)| n.clone()).collect::<Vec<_>>(), ps_names);
