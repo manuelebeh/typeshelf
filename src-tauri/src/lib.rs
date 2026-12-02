@@ -18,6 +18,7 @@ mod pointer;
 mod resfork;
 mod subsets;
 mod traits;
+mod tray;
 mod type1;
 mod updates;
 mod versions;
@@ -1449,12 +1450,10 @@ pub fn run() {
     let app = tauri::Builder::default()
         // First: a second launch hands its files to the running app and stops.
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+            tray::show(app);
             request_open(app, args.iter().skip(1).map(|a| Path::new(&cwd).join(a)));
         }))
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1474,12 +1473,32 @@ pub fn run() {
             std::thread::spawn(move || {
                 system_scan(&handle.state::<AppState>());
             });
+            // Started at login with the icon kept: no window until it is asked for.
+            let state = app.state::<AppState>();
+            let icon = tray::wanted(&state.data_dir);
+            tray::start(app.handle());
+            if icon && tray::started_hidden() {
+                tray::hide(app.handle());
+            } else if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+            }
             plugin_api::start(app.handle().clone());
             hosts::start(app.handle().clone());
             libraries::watch(app.handle().clone());
             Ok(())
         })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" && tray::keeping() {
+                    api.prevent_close();
+                    tray::hide(window.app_handle());
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
+            tray::tray_config,
+            tray::autostart_get,
+            tray::autostart_set,
             load_library,
             system_fonts,
             insights,

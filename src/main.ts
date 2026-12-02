@@ -412,6 +412,13 @@ const settings = {
   set pluginsAsk(v: boolean) {
     store("pluginsAsk", String(v));
   },
+  /** The icon in the menu bar: closing the window keeps Typeshelf running. */
+  get trayKeep() {
+    return stored("trayKeep", "false") === "true";
+  },
+  set trayKeep(v: boolean) {
+    store("trayKeep", String(v));
+  },
   /** Applications Typeshelf scripts itself (macOS), by name. */
   get scriptedHosts(): string[] {
     try {
@@ -5253,6 +5260,11 @@ function wire() {
     $<HTMLInputElement>("#setting-plugins-google").disabled = !settings.plugins;
     $<HTMLInputElement>("#setting-plugins-family").checked = settings.pluginsFamily;
     $<HTMLInputElement>("#setting-plugins-family").disabled = !settings.plugins;
+    $<HTMLInputElement>("#setting-tray").checked = settings.trayKeep;
+    api.autostartGet().then(
+      (on) => ($<HTMLInputElement>("#setting-autostart").checked = on),
+      () => {},
+    );
     $<HTMLInputElement>("#setting-plugins-ask").checked = settings.pluginsAsk;
     $<HTMLInputElement>("#setting-plugins-ask").disabled = !settings.plugins;
     api.pluginApiStatus().then(showPluginStatus, () => showPluginStatus(null));
@@ -5367,6 +5379,19 @@ function wire() {
     settings.pluginsAsk = (e.target as HTMLInputElement).checked;
     configurePlugins();
   });
+  $<HTMLInputElement>("#setting-tray").addEventListener("change", (e) => {
+    settings.trayKeep = (e.target as HTMLInputElement).checked;
+    void configureTray();
+  });
+  $<HTMLInputElement>("#setting-autostart").addEventListener("change", async (e) => {
+    const box = e.target as HTMLInputElement;
+    try {
+      await api.autostartSet(box.checked);
+    } catch (err) {
+      box.checked = !box.checked;
+      toast(String(err), true);
+    }
+  });
   $("#reveal-library").addEventListener("click", () => {
     if (state.lib) revealItemInDir(state.lib.root).catch((e) => toast(String(e), true));
   });
@@ -5446,6 +5471,20 @@ function copyChar(cp: string | undefined) {
   );
 }
 
+/** Hands the icon of the menu bar, with its texts, to the backend. */
+async function configureTray() {
+  try {
+    await api.trayConfig(settings.trayKeep, {
+      show: t("Show Typeshelf"),
+      deactivate: t("Deactivate temporary fonts"),
+      quit: t("Quit Typeshelf"),
+      temporary: t("{n} temporary fonts", { n: "{n}" }),
+    });
+  } catch (e) {
+    toast(String(e), true);
+  }
+}
+
 async function importDialog(directory = false) {
   const picked = await open({
     multiple: true,
@@ -5476,6 +5515,7 @@ async function start() {
   configureFonts();
   configurePlugins();
   configureHosts();
+  void configureTray();
   // Not right at the start: the library and the plugins come first.
   window.setTimeout(maybeCheckForUpdate, 10_000);
   // Plugins come and go with their application: the button follows.
