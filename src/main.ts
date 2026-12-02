@@ -4,7 +4,7 @@ import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { COMPARE_COLORS, COMPARE_MAX, compareSvgs, metricsTable, type Compared, type CompareMode } from "./compare";
-import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type IconGlyph, type FaceDetails, type Instance, type GoogleCatalog, type GoogleFamily, type GoogleInstalled, type DuplicateCopy, type DuplicateGroup, type Collection, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type FontUsage, type DocumentReport, type HostState, type PluginApiStatus, type PluginInstallState, type Scope, type UpdateInfo, type SmartSet, type Tag } from "./api";
+import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type IconGlyph, type FaceDetails, type Instance, type GoogleCatalog, type GoogleFamily, type GoogleInstalled, type DuplicateCopy, type DuplicateGroup, type Collection, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type FontUsage, type DocumentReport, type HostState, type MigrationSource, type PluginApiStatus, type PluginInstallState, type Scope, type UpdateInfo, type SmartSet, type Tag } from "./api";
 import {
   categoryLabel,
   classOf,
@@ -411,6 +411,20 @@ const settings = {
   },
   set pluginsAsk(v: boolean) {
     store("pluginsAsk", String(v));
+  },
+  /** The welcome guide was shown (or skipped), or the library already held fonts. */
+  get onboarded() {
+    return stored("onboarded", "false") === "true";
+  },
+  set onboarded(v: boolean) {
+    store("onboarded", String(v));
+  },
+  /** The icon in the menu bar: closing the window keeps Typeshelf running. */
+  get trayKeep() {
+    return stored("trayKeep", "false") === "true";
+  },
+  set trayKeep(v: boolean) {
+    store("trayKeep", String(v));
   },
   /** Applications Typeshelf scripts itself (macOS), by name. */
   get scriptedHosts(): string[] {
@@ -1599,10 +1613,10 @@ const setStarredAll = (families: Family[], starred: boolean) =>
     for (const fam of families) await api.setStarred(fam.name, starred);
   });
 
-async function importPaths(paths: string[]) {
+async function importPaths(paths: string[], folders = settings.folderCollections) {
   if (!paths.length || !canEdit()) return;
   toast(t("Importing…"), false, 60_000);
-  const summary = await run(api.importPaths(paths, settings.copyOnImport, settings.folderCollections));
+  const summary = await run(api.importPaths(paths, settings.copyOnImport, folders));
   if (!summary) return;
   const parts: string[] = [];
   if (summary.imported || !summary.versions) parts.push(tn(summary.imported, "{n} style imported", "{n} styles imported"));
@@ -5253,6 +5267,11 @@ function wire() {
     $<HTMLInputElement>("#setting-plugins-google").disabled = !settings.plugins;
     $<HTMLInputElement>("#setting-plugins-family").checked = settings.pluginsFamily;
     $<HTMLInputElement>("#setting-plugins-family").disabled = !settings.plugins;
+    $<HTMLInputElement>("#setting-tray").checked = settings.trayKeep;
+    api.autostartGet().then(
+      (on) => ($<HTMLInputElement>("#setting-autostart").checked = on),
+      () => {},
+    );
     $<HTMLInputElement>("#setting-plugins-ask").checked = settings.pluginsAsk;
     $<HTMLInputElement>("#setting-plugins-ask").disabled = !settings.plugins;
     api.pluginApiStatus().then(showPluginStatus, () => showPluginStatus(null));
@@ -5367,6 +5386,27 @@ function wire() {
     settings.pluginsAsk = (e.target as HTMLInputElement).checked;
     configurePlugins();
   });
+  $<HTMLInputElement>("#setting-tray").addEventListener("change", (e) => {
+    settings.trayKeep = (e.target as HTMLInputElement).checked;
+    void configureTray();
+  });
+  $<HTMLInputElement>("#setting-autostart").addEventListener("change", async (e) => {
+    const box = e.target as HTMLInputElement;
+    try {
+      await api.autostartSet(box.checked);
+    } catch (err) {
+      box.checked = !box.checked;
+      toast(String(err), true);
+    }
+  });
+  $("#migrate-open").addEventListener("click", () => void showMigration());
+  $("#migrate-close").addEventListener("click", () => $<HTMLDialogElement>("#migrate-dialog").close());
+  $("#migrate-folder").addEventListener("click", async () => {
+    const picked = await open({ directory: true, multiple: false }).catch(() => null);
+    if (!picked) return;
+    $<HTMLDialogElement>("#migrate-dialog").close();
+    void importPaths([picked as string], true);
+  });
   $("#reveal-library").addEventListener("click", () => {
     if (state.lib) revealItemInDir(state.lib.root).catch((e) => toast(String(e), true));
   });
@@ -5446,6 +5486,145 @@ function copyChar(cp: string | undefined) {
   );
 }
 
+/** Hands the icon of the menu bar, with its texts, to the backend. */
+async function configureTray() {
+  try {
+    await api.trayConfig(settings.trayKeep, {
+      show: t("Show Typeshelf"),
+      deactivate: t("Deactivate temporary fonts"),
+      quit: t("Quit Typeshelf"),
+      temporary: t("{n} temporary fonts", { n: "{n}" }),
+    });
+  } catch (e) {
+    toast(String(e), true);
+  }
+}
+
+/** The welcome guide: a few steps, shown once to someone who has not brought fonts in yet. */
+const GUIDE_STEPS = 4;
+let guideStep = 0;
+
+async function renderGuidePlugins() {
+  const list = $("#guide-plugins");
+  const plugins = await api.pluginsList().catch(() => [] as PluginInstallState[]);
+  const found = plugins.filter((p) => p.appFound && p.state !== "installed");
+  list.innerHTML = found.length
+    ? found
+        .map(
+          (p) => `<div class="plugin-item">${pluginBadge(p.id)}<div class="plugin-text"><strong>${esc(p.name)}</strong></div>
+            <div class="plugin-actions"><button type="button" data-guide-install="${esc(p.id)}">${esc(t("Install"))}</button></div></div>`,
+        )
+        .join("")
+    : `<p class="hint">${esc(plugins.some((p) => p.state === "installed") ? t("The plugins of your applications are installed.") : t("No design application found. You can install plugins later in Settings."))}</p>`;
+}
+
+function showGuideStep(step: number) {
+  guideStep = Math.max(0, Math.min(GUIDE_STEPS - 1, step));
+  document.querySelectorAll<HTMLElement>("[data-guide]").forEach((s) => (s.hidden = Number(s.dataset.guide) !== guideStep));
+  $("#guide-dots").textContent = Array.from({ length: GUIDE_STEPS }, (_, i) => (i === guideStep ? "●" : "○")).join("");
+  $<HTMLButtonElement>("#guide-back").hidden = guideStep === 0;
+  $("#guide-next").textContent = guideStep === GUIDE_STEPS - 1 ? t("Done") : t("Next");
+  $("#guide-skip").hidden = guideStep === GUIDE_STEPS - 1;
+  if (guideStep === 1) void renderGuidePlugins();
+}
+
+async function showGuide() {
+  const dialog = $<HTMLDialogElement>("#guide-dialog");
+  $<HTMLInputElement>("#guide-plugins-on").checked = settings.plugins;
+  $<HTMLInputElement>("#guide-plugins-google").checked = settings.pluginsGoogle;
+  $<HTMLInputElement>("#guide-google").checked = settings.google;
+  $<HTMLInputElement>("#guide-tray").checked = settings.trayKeep;
+  api.autostartGet().then(
+    (on) => ($<HTMLInputElement>("#guide-autostart").checked = on),
+    () => {},
+  );
+  showGuideStep(0);
+  if (!dialog.open) dialog.showModal();
+}
+
+function wireGuide() {
+  const dialog = $<HTMLDialogElement>("#guide-dialog");
+  const finish = () => {
+    settings.onboarded = true;
+    dialog.close();
+  };
+  $("#guide-next").addEventListener("click", () => (guideStep === GUIDE_STEPS - 1 ? finish() : showGuideStep(guideStep + 1)));
+  $("#guide-back").addEventListener("click", () => showGuideStep(guideStep - 1));
+  $("#guide-skip").addEventListener("click", finish);
+  dialog.addEventListener("cancel", () => (settings.onboarded = true));
+  $("#guide-files").addEventListener("click", () => void importDialog());
+  $("#guide-folder").addEventListener("click", () => void importDialog(true));
+  $("#guide-migrate").addEventListener("click", () => void showMigration());
+  $("#guide-open").addEventListener("click", () => {
+    $<HTMLDialogElement>("#settings-dialog").close();
+    void showGuide();
+  });
+  $("#guide-plugins").addEventListener("click", async (e) => {
+    const button = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-guide-install]");
+    if (!button) return;
+    button.disabled = true;
+    try {
+      const outcome = await api.pluginInstall(button.dataset.guideInstall!);
+      toast(t("{name} plugin installed.", { name: outcome.plugin.name }));
+    } catch (err) {
+      toast(String(err), true);
+    }
+    void renderGuidePlugins();
+  });
+  const check = (id: string, apply: (on: boolean) => void) =>
+    $<HTMLInputElement>(id).addEventListener("change", (e) => apply((e.target as HTMLInputElement).checked));
+  check("#guide-plugins-on", (on) => {
+    settings.plugins = on;
+    configurePlugins();
+  });
+  check("#guide-plugins-google", (on) => {
+    settings.pluginsGoogle = on;
+    configurePlugins();
+  });
+  check("#guide-google", (on) => {
+    settings.google = on;
+  });
+  check("#guide-tray", (on) => {
+    settings.trayKeep = on;
+    void configureTray();
+  });
+  $<HTMLInputElement>("#guide-autostart").addEventListener("change", async (e) => {
+    const box = e.target as HTMLInputElement;
+    try {
+      await api.autostartSet(box.checked);
+    } catch (err) {
+      box.checked = !box.checked;
+      toast(String(err), true);
+    }
+  });
+}
+
+/** The dialog that imports the fonts another manager kept. */
+async function showMigration() {
+  const dialog = $<HTMLDialogElement>("#migrate-dialog");
+  const list = $("#migrate-list");
+  list.innerHTML = `<p class="hint">${esc(t("Looking…"))}</p>`;
+  if (!dialog.open) dialog.showModal();
+  const sources: MigrationSource[] = await api.migrationSources().catch(() => []);
+  list.innerHTML = sources.length
+    ? sources
+        .map(
+          (s, i) => `<div class="migrate-item">
+            <div class="plugin-text"><strong>${esc(s.name)}</strong>
+              <span class="hint">${esc(tn(s.fonts, "{n} font file", "{n} font files"))}${s.more ? "+" : ""} · ${esc(s.path)}</span></div>
+            <button type="button" data-migrate="${i}">${esc(t("Import"))}</button>
+          </div>`,
+        )
+        .join("")
+    : `<p class="hint">${esc(t("No other font manager found. Choose the folder where it keeps its fonts."))}</p>`;
+  list.onclick = (e) => {
+    const index = (e.target as HTMLElement).closest<HTMLElement>("[data-migrate]")?.dataset.migrate;
+    if (index === undefined) return;
+    dialog.close();
+    void importPaths([sources[+index].path], true);
+  };
+}
+
 async function importDialog(directory = false) {
   const picked = await open({
     multiple: true,
@@ -5471,11 +5650,18 @@ async function start() {
   if (/Mac/.test(navigator.userAgent)) document.documentElement.classList.add("mac");
   hydrateIcons();
   wire();
+  wireGuide();
   await reload();
+  // Someone whose library already holds fonts does not need the guide.
+  if (!settings.onboarded) {
+    if (state.families.some((f) => f.inLibrary)) settings.onboarded = true;
+    else void showGuide();
+  }
   loadSystemFonts();
   configureFonts();
   configurePlugins();
   configureHosts();
+  void configureTray();
   // Not right at the start: the library and the plugins come first.
   window.setTimeout(maybeCheckForUpdate, 10_000);
   // Plugins come and go with their application: the button follows.

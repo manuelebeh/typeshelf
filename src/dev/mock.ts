@@ -367,6 +367,13 @@ const commands: Record<string, (a: any) => unknown> = {
   font_preferences: () => null,
   plugin_api_config: ({ enabled }: { enabled: boolean }) => ({ port: 47391, enabled, listening: true, error: null }),
   plugins_list: () => demoPlugins,
+  tray_config: () => null,
+  autostart_get: () => false,
+  autostart_set: () => null,
+  migration_sources: () => [
+    { id: "suitcase", name: "Suitcase Fusion", path: "/Users/demo/Library/Extensis/Suitcase Fusion", fonts: 1240, more: false },
+    { id: "fontexplorer", name: "FontExplorer X", path: "/Users/demo/Library/Application Support/FontExplorer X", fonts: 50000, more: true },
+  ],
   hosts_status: () => demoHosts,
   hosts_config: ({ enabled }: { enabled: string[] }) => demoHosts.map((h) => ({ ...h, enabled: enabled.includes(h.name) })),
   plugin_install: ({ id }: { id: string }) => {

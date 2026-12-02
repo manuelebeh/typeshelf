@@ -13,6 +13,7 @@
     "windows": [
       {
         "title": "Typeshelf",
+        "visible": false,
         "width": 1240,
         "height": 780,
         "minWidth": 960,

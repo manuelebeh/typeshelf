@@ -134,6 +134,55 @@
       </form>
     </dialog>
 
+    <dialog id="migrate-dialog" class="settings migrate">
+      <form method="dialog">
+        <div class="settings-head"><h2 data-i18n>Import from another font manager</h2></div>
+        <div class="migrate-body">
+          <p class="hint" data-i18n>Typeshelf imports the font files the manager kept, and makes a collection of each folder. It does not read the manager's database, so tags and favorites are not carried over.</p>
+          <div id="migrate-list" class="plugin-list"></div>
+          <p class="hint" data-i18n>Before going on, turn the fonts off in the other manager: two managers activating the same font cause conflicts. Insights then shows the duplicates.</p>
+          <button type="button" id="migrate-folder" data-i18n>Choose a folder…</button>
+        </div>
+        <div class="dialog-actions"><button type="button" id="migrate-close" data-i18n>Close</button></div>
+      </form>
+    </dialog>
+    <dialog id="guide-dialog" class="settings guide">
+      <form method="dialog">
+        <div class="settings-head"><h2 id="guide-title" data-i18n>Welcome to Typeshelf</h2></div>
+        <div class="guide-body">
+          <section data-guide="0">
+            <p data-i18n>Bring your fonts in: drop files or folders on the window, or choose them here. Each folder becomes a collection.</p>
+            <div class="guide-actions">
+              <button type="button" id="guide-files" data-i18n>Font files…</button>
+              <button type="button" id="guide-folder" data-i18n>Folder…</button>
+              <button type="button" id="guide-migrate" data-i18n>Import from another font manager…</button>
+            </div>
+          </section>
+          <section data-guide="1">
+            <p data-i18n>Typeshelf can activate the fonts of your documents from inside your design applications. Install the plugins of the ones you use.</p>
+            <div id="guide-plugins" class="plugin-list"></div>
+          </section>
+          <section data-guide="2">
+            <p data-i18n>Choose how fonts are activated for you.</p>
+            <label class="check"><input id="guide-plugins-on" type="checkbox" /> <span data-i18n>Allow plugins to activate fonts</span></label>
+            <label class="check"><input id="guide-plugins-google" type="checkbox" /> <span data-i18n>Fetch missing fonts from Google Fonts</span></label>
+            <label class="check"><input id="guide-google" type="checkbox" /> <span data-i18n>Browse Google Fonts</span></label>
+          </section>
+          <section data-guide="3">
+            <p data-i18n>Keep Typeshelf within reach.</p>
+            <label class="check"><input id="guide-tray" type="checkbox" /> <span data-i18n>Keep Typeshelf in the menu bar when the window is closed</span></label>
+            <label class="check"><input id="guide-autostart" type="checkbox" /> <span data-i18n>Open Typeshelf when I log in</span></label>
+            <p class="hint" data-i18n>You can change all of this in Settings, and open this guide again from there.</p>
+          </section>
+        </div>
+        <div class="dialog-actions">
+          <button type="button" id="guide-skip" data-i18n>Skip</button>
+          <span class="guide-dots" id="guide-dots"></span>
+          <button type="button" id="guide-back" data-i18n>Back</button>
+          <button type="button" id="guide-next" class="primary" data-i18n>Next</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="settings-dialog" class="settings">
       <form method="dialog">
         <div class="settings-head">
@@ -164,6 +213,13 @@
                 <option value="en">English</option>
                 <option value="fr">Français</option>
               </select>
+            </div>
+          </div>
+          <div class="form-row">
+            <span class="form-label" data-i18n>System</span>
+            <div class="form-field">
+              <label class="check"><input id="setting-tray" type="checkbox" /> <span id="setting-tray-label" data-i18n>Keep Typeshelf in the menu bar when the window is closed</span></label>
+              <label class="check"><input id="setting-autostart" type="checkbox" /> <span data-i18n>Open Typeshelf when I log in</span></label>
             </div>
           </div>
           <div class="form-row">
@@ -207,6 +263,13 @@
               <p class="hint" data-i18n>When a font exists in several formats, this one is activated and kept first.</p>
               <label class="check"><input id="setting-block-web" type="checkbox" /> <span data-i18n>Block web fonts</span></label>
               <p class="hint" data-i18n>Keeps out fonts found in browser caches and profiles or in web-font folders: they are neither imported nor activated.</p>
+            </div>
+          </div>
+          <div class="form-row">
+            <span class="form-label" data-i18n>Other font managers</span>
+            <div class="form-field">
+              <button type="button" id="migrate-open" data-i18n>Import from another font manager…</button>
+              <button type="button" id="guide-open" data-i18n>Show the welcome guide</button>
             </div>
           </div>
           <div class="form-row">
