@@ -968,6 +968,8 @@ button.link:hover { background: transparent; text-decoration: underline; }
 .gf-card:hover .gf-get, .gf-card.selected .gf-get { opacity: 1; }
 .gf-installed { border: none; background: transparent; color: var(--green); padding: 3px 4px; }
 .gf-installed:hover { background: var(--hover); color: var(--green); }
+.gf-updates { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 14px; border-radius: var(--radius); background: var(--accent-soft); border: 1px solid var(--line); font-size: 12.5px; }
+.gf-updates span { display: inline-flex; align-items: center; gap: 6px; }
 .gf-busy { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
 .spinner {
   width: 11px;

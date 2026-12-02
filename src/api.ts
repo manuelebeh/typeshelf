@@ -282,7 +282,18 @@ export interface GoogleFamily {
   subsets: string[];
   popularity: number;
   dateAdded: string;
+  /** When Google last changed the family; empty in a catalogue cached before it was kept. */
+  lastModified: string;
   cjk: boolean;
+}
+
+/** A Google family in the library, compared with the catalogue. */
+export interface GoogleInstalled {
+  family: string;
+  installed: string;
+  latest: string;
+  updateAvailable: boolean;
+  bytes: number;
 }
 
 export interface GoogleCatalog {
@@ -443,6 +454,8 @@ export const api = {
   removeVersion: (id: string, path: string, faceIndex: number) => invoke<string[]>("remove_version", { id, path, faceIndex }),
   faceDetails: (id: string) => invoke<FaceDetails>("face_details", { id }),
   googleCatalog: (refresh: boolean) => invoke<GoogleCatalog>("google_catalog", { refresh }),
+  googleInstalled: () => invoke<GoogleInstalled[]>("google_installed"),
+  googleUpdate: (family: string) => invoke<{ updated: number; added: number }>("google_update", { family }),
   googleDownload: (family: string) =>
     invoke<{ summary: ImportSummary; paths: string[] }>("google_download", { family }),
   /** Preferred format of a font that exists in several, and whether web fonts are kept out. */

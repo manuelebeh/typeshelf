@@ -30,6 +30,9 @@ pub struct GoogleFamily {
     pub subsets: Vec<String>,
     pub popularity: u32,
     pub date_added: String,
+    /// When Google last changed the family ("2024-09-12"); empty in a catalogue cached before this was kept.
+    #[serde(default)]
+    pub last_modified: String,
     /// Chinese, Japanese or Korean family (large downloads).
     pub cjk: bool,
 }
@@ -108,6 +111,8 @@ struct RawFamily {
     popularity: Option<u32>,
     #[serde(default)]
     date_added: Option<String>,
+    #[serde(default)]
+    last_modified: Option<String>,
 }
 
 pub fn parse_catalog(text: &str, now: i64) -> Result<GoogleCatalog, String> {
@@ -131,6 +136,7 @@ pub fn parse_catalog(text: &str, now: i64) -> Result<GoogleCatalog, String> {
                 subsets: f.subsets.into_iter().filter(|s| s != "menu").collect(),
                 popularity: f.popularity.unwrap_or(u32::MAX),
                 date_added: f.date_added.unwrap_or_default(),
+                last_modified: f.last_modified.unwrap_or_default(),
             }
         })
         .collect();
@@ -180,7 +186,7 @@ pub fn parse_css(css: &str) -> Vec<(bool, u16, String)> {
         .collect()
 }
 
-fn safe_name(name: &str) -> String {
+pub fn safe_name(name: &str) -> String {
     let s: String = name.chars().map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { '-' } else { c }).collect();
     if s.trim().is_empty() || s.starts_with('.') {
         "Sans nom".into()
@@ -218,7 +224,113 @@ pub fn download(family: &GoogleFamily, root: &Path) -> Result<Vec<PathBuf>, Stri
         fs::write(&path, bytes).map_err(|e| e.to_string())?;
         written.push(path);
     }
+    write_stamp(&folder, family);
     Ok(written)
+}
+
+/// What a downloaded family remembers of where it came from, in its folder. The leading dot keeps it
+/// out of the fonts found there.
+pub const STAMP: &str = ".typeshelf-google.json";
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Stamp {
+    pub family: String,
+    /// The catalogue's date of the family when it was downloaded.
+    pub last_modified: String,
+    pub styles: Vec<String>,
+    pub downloaded_at: i64,
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+fn write_stamp(folder: &Path, family: &GoogleFamily) {
+    let stamp = Stamp {
+        family: family.family.clone(),
+        last_modified: family.last_modified.clone(),
+        styles: family.styles.clone(),
+        downloaded_at: now_secs(),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&stamp) {
+        let _ = fs::write(folder.join(STAMP), bytes);
+    }
+}
+
+/// "2024-09-12" for a number of seconds since 1970 (UTC), so that dates compare as text.
+pub fn ymd(secs: i64) -> String {
+    let z = secs.div_euclid(86400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// A family downloaded from Google, as found in the library's "Google Fonts" folder.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Installed {
+    pub family: String,
+    /// The date of the files: the family's date in the catalogue when it was downloaded.
+    pub installed: String,
+    pub latest: String,
+    pub update_available: bool,
+    /// Disk space of the files.
+    pub bytes: u64,
+}
+
+/// The families in `root`, each compared with the catalogue. A family downloaded before the
+/// stamp existed counts from the day its folder last changed.
+pub fn installed(root: &Path, catalog: &GoogleCatalog) -> Vec<Installed> {
+    let mut found: Vec<Installed> = fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|entry| {
+            let folder = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let known = catalog.families.iter().find(|f| safe_name(&f.family) == name);
+            let stamp: Option<Stamp> = fs::read(folder.join(STAMP)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+            let modified = || {
+                fs::metadata(&folder)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs() as i64)
+            };
+            let installed = match &stamp {
+                Some(s) if !s.last_modified.is_empty() => s.last_modified.clone(),
+                Some(s) => ymd(s.downloaded_at),
+                None => ymd(modified()),
+            };
+            let latest = known.map(|f| f.last_modified.clone()).unwrap_or_default();
+            let bytes = fs::read_dir(&folder)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+                .filter_map(|e| e.metadata().ok())
+                .filter(|m| m.is_file())
+                .map(|m| m.len())
+                .sum();
+            Installed {
+                family: known.map_or(name, |f| f.family.clone()),
+                update_available: !latest.is_empty() && latest > installed,
+                installed,
+                latest,
+                bytes,
+            }
+        })
+        .collect();
+    found.sort_by(|a, b| a.family.cmp(&b.family));
+    found
 }
 
 #[cfg(test)]
@@ -245,6 +357,48 @@ mod tests {
         let css = "@font-face {\n  font-family: 'Demo Sans';\n  font-style: italic;\n  font-weight: 700;\n  src: url(https://fonts.gstatic.com/s/demo/v1/a.ttf) format('truetype');\n}\n\
                    @font-face {\n  font-style: normal;\n  font-weight: 400;\n  src: url(https://evil.example/b.ttf) format('truetype');\n}";
         assert_eq!(parse_css(css), vec![(true, 700, "https://fonts.gstatic.com/s/demo/v1/a.ttf".to_string())]);
+    }
+
+    #[test]
+    fn dates_are_written_year_month_day() {
+        assert_eq!(ymd(0), "1970-01-01");
+        assert_eq!(ymd(1_709_164_800), "2024-02-29");
+        assert_eq!(ymd(1_796_215_000), "2026-12-02");
+    }
+
+    #[test]
+    fn a_family_is_out_of_date_when_google_changed_it_after_the_download() {
+        let root = std::env::temp_dir().join(format!("typeshelf-gf-installed-{}", uuid::Uuid::new_v4()));
+        let family = |name: &str, modified: &str| GoogleFamily {
+            family: name.into(),
+            category: String::new(),
+            styles: vec!["400".into()],
+            axes: vec![],
+            designers: vec![],
+            subsets: vec![],
+            popularity: 1,
+            date_added: String::new(),
+            last_modified: modified.into(),
+            cjk: false,
+        };
+        let catalog = GoogleCatalog {
+            fetched_at: 0,
+            families: vec![family("Old One", "2025-06-01"), family("Fresh One", "2025-06-01"), family("No Date", "")],
+        };
+        for (name, modified) in [("Old One", "2024-01-15"), ("Fresh One", "2025-06-01"), ("No Date", "")] {
+            let folder = root.join(name);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("A-400.ttf"), vec![0u8; 100]).unwrap();
+            let stamp = Stamp { family: name.into(), last_modified: modified.into(), styles: vec![], downloaded_at: 0 };
+            fs::write(folder.join(STAMP), serde_json::to_vec(&stamp).unwrap()).unwrap();
+        }
+        // A folder from before stamps, with a family that Google no longer lists.
+        fs::create_dir_all(root.join("Gone")).unwrap();
+        let found = installed(&root, &catalog);
+        let flags: Vec<_> = found.iter().map(|i| (i.family.as_str(), i.update_available, i.bytes)).collect();
+        // The stamp itself is not counted in the disk space.
+        assert_eq!(flags, [("Fresh One", false, 100), ("Gone", false, 0), ("No Date", false, 100), ("Old One", true, 100)]);
+        let _ = fs::remove_dir_all(root);
     }
 
     /// Hits the network: run with `cargo test -- --ignored`.

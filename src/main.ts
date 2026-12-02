@@ -4,7 +4,7 @@ import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { COMPARE_COLORS, COMPARE_MAX, compareSvgs, metricsTable, type Compared, type CompareMode } from "./compare";
-import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type FaceDetails, type Instance, type GoogleCatalog, type GoogleFamily, type DuplicateCopy, type DuplicateGroup, type Collection, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type FontUsage, type DocumentReport, type PluginApiStatus, type PluginInstallState, type Scope, type UpdateInfo, type SmartSet, type Tag } from "./api";
+import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type FaceDetails, type Instance, type GoogleCatalog, type GoogleFamily, type GoogleInstalled, type DuplicateCopy, type DuplicateGroup, type Collection, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type FontUsage, type DocumentReport, type PluginApiStatus, type PluginInstallState, type Scope, type UpdateInfo, type SmartSet, type Tag } from "./api";
 import {
   categoryLabel,
   classOf,
@@ -249,6 +249,8 @@ const state = {
   googleLoading: false,
   googleError: null as string | null,
   googleBusy: new Set<string>(),
+  /** The Google families in the library, with whether Google changed them since. */
+  googleInstalled: new Map<string, GoogleInstalled>(),
   googleSort: "popular" as GoogleSort,
   googleFilter: emptyGoogleFilter(),
   googleLimit: 120,
@@ -842,6 +844,7 @@ async function loadGoogle(refresh = false) {
   if (isGoogle()) render();
   try {
     state.google = await api.googleCatalog(refresh);
+    void loadGoogleInstalled();
     if (refresh) toast(tn(state.google.families.length, "Google Fonts catalog up to date: {n} family", "Google Fonts catalog up to date: {n} families"));
   } catch (e) {
     state.googleError = String(e);
@@ -852,6 +855,19 @@ async function loadGoogle(refresh = false) {
     render();
   }
 }
+
+async function loadGoogleInstalled() {
+  try {
+    state.googleInstalled = new Map((await api.googleInstalled()).map((g) => [g.family, g]));
+  } catch {
+    // Without the list, no update is offered.
+    state.googleInstalled = new Map();
+  }
+  syncGoogleStatus();
+  if (isGoogle()) render();
+}
+
+const googleUpdates = () => [...state.googleInstalled.values()].filter((g) => g.updateAvailable);
 
 // ------------------------------------------------------------------ plugins (Photoshop, Illustrator…)
 
@@ -1141,13 +1157,21 @@ function renderDocumentCard(report: DocumentReport) {
     .join("");
 }
 
+/** The disk space of the families downloaded from Google, for the settings. */
+function googleSpace(): string {
+  const all = [...state.googleInstalled.values()];
+  if (!all.length) return "";
+  const updates = googleUpdates().length;
+  return ` · ${tn(all.length, "{n} downloaded family", "{n} downloaded families")}, ${sizeOf(all.reduce((sum, g) => sum + g.bytes, 0))}${updates ? ` · ${tn(updates, "{n} update", "{n} updates")}` : ""}`;
+}
+
 function syncGoogleStatus() {
   const el = document.querySelector("#google-status");
   if (!el) return;
   el.textContent = state.googleLoading
     ? t("Updating…")
     : state.google
-      ? t("{count} · catalog of {date}", { count: tn(state.google.families.length, "{n} family", "{n} families"), date: dateOf(state.google.fetchedAt) })
+      ? t("{count} · catalog of {date}", { count: tn(state.google.families.length, "{n} family", "{n} families"), date: dateOf(state.google.fetchedAt) }) + googleSpace()
       : (state.googleError ?? t("The catalog loads the first time you open the section."));
 }
 
@@ -1170,6 +1194,33 @@ async function googleInstall(name: string, activate: boolean) {
     state.googleBusy.delete(name);
     await reload();
   }
+}
+
+/** Downloads a family again: its styles keep their place in the library, and what was on stays on. */
+async function googleUpdate(name: string) {
+  if (state.googleBusy.has(name) || !canEdit()) return false;
+  state.googleBusy.add(name);
+  render();
+  try {
+    const { updated, added } = await api.googleUpdate(name);
+    toast(
+      added
+        ? t("{name}: {n} updated, {m} new", { name, n: updated, m: added })
+        : tn(updated, "{name}: {n} style updated", "{name}: {n} styles updated", { name }),
+    );
+    return true;
+  } catch (e) {
+    toast(String(e), true);
+    return false;
+  } finally {
+    state.googleBusy.delete(name);
+    await reload();
+    await loadGoogleInstalled();
+  }
+}
+
+async function googleUpdateAll() {
+  for (const { family } of googleUpdates()) if (!(await googleUpdate(family))) break;
 }
 
 /** Leaves the Google section for the matching library family. */
@@ -2309,7 +2360,12 @@ function renderGoogleList() {
   const installed = installedNames();
   const shown = families.slice(0, state.googleLimit);
   const rest = families.length - shown.length;
+  const updates = googleUpdates();
+  const banner = updates.length
+    ? `<div class="gf-updates"><span>${icon("refresh", 14)} ${tn(updates.length, "Google changed {n} family you downloaded", "Google changed {n} families you downloaded")}</span><button data-action="gf-update-all"${state.googleBusy.size ? " disabled" : ""}>${t("Update all")}</button></div>`
+    : "";
   list.innerHTML =
+    banner +
     shown.map((g) => renderGoogleCard(g, isInstalled(g, installed))).join("") +
     (rest > 0 ? `<button class="more-button" data-action="gf-more">${t("Show more ({n} left)", { n: rest })}</button>` : "");
   list.querySelectorAll<HTMLElement>("[data-gfamily], [data-action='gf-more']").forEach((el) => previewObserver?.observe(el));
@@ -2318,6 +2374,8 @@ function renderGoogleList() {
 
 function googleAction(g: GoogleFamily, installed: boolean, big = false): string {
   if (state.googleBusy.has(g.family)) return `<span class="gf-busy"><span class="spinner"></span>${t("Downloading…")}</span>`;
+  if (installed && state.googleInstalled.get(g.family)?.updateAvailable)
+    return `<button class="gf-get${big ? " primary" : ""}" data-action="gf-update" title="${esc(t("Google changed this family since it was downloaded"))}">${icon("refresh", 14)}${t("Update")}</button>`;
   if (installed)
     return `<button class="gf-installed" data-action="gf-show" title="${esc(t("Show in the library"))}">${icon("active", 13)}${t("In the library")}</button>`;
   return `<button class="gf-get${big ? " primary" : ""}" data-action="gf-install" title="${esc(t("Download every style and activate them"))}">${icon("cloud", 14)}${big ? t("Install and activate") : t("Install")}</button>`;
@@ -4351,6 +4409,7 @@ function wire() {
     if (isGoogle()) {
       const action = target.closest<HTMLElement>("[data-action]")?.dataset.action;
       if (action === "gf-retry") return void loadGoogle();
+      if (action === "gf-update-all") return void googleUpdateAll();
       if (action === "gf-more") {
         state.googleLimit += GOOGLE_PAGE;
         return renderList();
@@ -4358,6 +4417,7 @@ function wire() {
       const name = target.closest<HTMLElement>("[data-gfamily]")?.dataset.gfamily;
       if (!name) return;
       if (action === "gf-install") return void googleInstall(name, true);
+      if (action === "gf-update") return void googleUpdate(name);
       if (action === "gf-show") return showInLibrary(name);
       return selectFamily(`g:${name}`);
     }
@@ -4652,6 +4712,7 @@ function wire() {
       const action = target.closest<HTMLElement>("[data-action]")?.dataset.action;
       if (action === "close") return selectFamily(null);
       if (action === "gf-install") return void googleInstall(name, true);
+      if (action === "gf-update") return void googleUpdate(name);
       if (action === "gf-download") return void googleInstall(name, false);
       if (action === "gf-show") return showInLibrary(name);
       return;
@@ -4997,6 +5058,7 @@ function wire() {
     render();
   });
   $("#google-refresh").addEventListener("click", () => loadGoogle(true));
+  $("#google-update-all").addEventListener("click", () => void googleUpdateAll());
   $<HTMLInputElement>("#setting-plugins").addEventListener("change", (e) => {
     settings.plugins = (e.target as HTMLInputElement).checked;
     $<HTMLInputElement>("#setting-plugins-google").disabled = !settings.plugins;
