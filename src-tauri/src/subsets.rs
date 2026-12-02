@@ -123,13 +123,28 @@ pub(crate) mod tests {
     use std::cell::RefCell;
 
     /// The smallest font ttf-parser reads: head, hhea and maxp.
-    fn tiny_font() -> Vec<u8> {
+    pub(crate) fn tiny_font() -> Vec<u8> {
+        sfnt(None)
+    }
+
+    /// The same, with a PostScript name.
+    pub(crate) fn named_font(ps_name: &str) -> Vec<u8> {
+        sfnt(Some(ps_name))
+    }
+
+    fn sfnt(ps_name: Option<&str>) -> Vec<u8> {
         let mut head = vec![0u8; 54];
         head[18..20].copy_from_slice(&1000u16.to_be_bytes()); // unitsPerEm
         let hhea = vec![0u8; 36];
         let maxp = [0, 0, 0x50, 0, 0, 1].to_vec(); // version 0.5, one glyph
-        let tables = [(*b"head", head), (*b"hhea", hhea), (*b"maxp", maxp)];
-        let mut out = vec![0, 1, 0, 0, 0, tables.len() as u8, 0, 0, 0, 0, 0, 0];
+        let mut tables = vec![(*b"head", head), (*b"hhea", hhea), (*b"maxp", maxp)];
+        if let Some(ps_name) = ps_name {
+            let text: Vec<u8> = ps_name.encode_utf16().flat_map(u16::to_be_bytes).collect();
+            let mut name = [0u16, 1, 18, 3, 1, 0x409, 6, text.len() as u16, 0].iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>();
+            name.extend_from_slice(&text);
+            tables.push((*b"name", name));
+        }
+        let mut out = vec![0u8; 12];
         out[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
         out[4..6].copy_from_slice(&(tables.len() as u16).to_be_bytes());
         let mut offset = 12 + 16 * tables.len();
@@ -262,7 +277,7 @@ pub(crate) mod tests {
     }
 
     /// Joins whole fonts into a collection.
-    fn join(fonts: &[Vec<u8>]) -> Vec<u8> {
+    pub(crate) fn join(fonts: &[Vec<u8>]) -> Vec<u8> {
         let mut out = b"ttcf".to_vec();
         out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
         out.extend_from_slice(&(fonts.len() as u32).to_be_bytes());

@@ -1401,6 +1401,41 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn another_version_replaces_the_styles_of_a_collection_that_were_on_alone() {
+        let root = temp_root("collection-versions");
+        let state = AppState::for_tests(&root);
+        let library = current(&state);
+        let os = activation::Activator { on: &|_, _| Ok(()), off: &|_, _| Ok(()) };
+        let ps = "TypeshelfSwap-Regular";
+        let (v1, v2) = (library.fonts_dir().join("v1.ttc"), library.fonts_dir().join("v2.ttf"));
+        let other = subsets::tests::named_font("TypeshelfSwap-Other");
+        fs::write(&v1, subsets::tests::join(&[other, subsets::tests::named_font(ps)])).unwrap();
+        fs::write(&v2, subsets::tests::named_font(ps)).unwrap();
+        let face = |path: &Path, index: u32, version: &str| -> Face {
+            serde_json::from_value(serde_json::json!({
+                "id": version, "path": path, "faceIndex": index, "psName": ps, "family": "Typeshelf Swap",
+                "style": "Regular", "fullName": "Typeshelf Swap", "weight": 400, "width": 5, "italic": false, "mono": false,
+                "classification": "sans", "version": version, "designer": null, "manufacturer": null, "license": null,
+                "copyright": null, "glyphCount": 1, "variable": false, "features": [], "starred": false, "addedAt": 0,
+                "available": true, "importedOn": null
+            }))
+            .unwrap()
+        };
+        library.lock().add_faces(&[face(&v1, 1, "1.0")]).unwrap();
+        library.lock().add_faces(&[face(&v2, 0, "2.0")]).unwrap();
+        let (v1, v2) = (v1.to_string_lossy().into_owned(), v2.to_string_lossy().into_owned());
+
+        // Style 1 of the collection is on by itself, then version 2 is turned on.
+        let faces = |path: &str, index| vec![FaceRef { path: path.to_string(), face_index: index }];
+        assert!(activate_faces(&state, &os, faces(&v1, 1), Scope::Persistent).unwrap().is_empty());
+        assert_eq!(subsets::scope_of_face(&state, &v1, 1), Scope::Persistent);
+        assert!(activate_faces(&state, &os, faces(&v2, 0), Scope::Persistent).unwrap().is_empty());
+        assert_eq!(subsets::scope_of_face(&state, &v1, 1), Scope::None, "the style of the other version is off");
+        assert_eq!(machine(&state).scope_of(&v2).unwrap(), Scope::Persistent);
+        let _ = fs::remove_dir_all(root);
+    }
+
     /// Files are read in parallel: what is kept still follows their order.
     #[test]
     fn imports_files_in_order() {
