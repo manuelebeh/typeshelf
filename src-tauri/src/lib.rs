@@ -3,6 +3,7 @@ mod bridge;
 mod db;
 mod documents;
 mod fonts;
+mod formats;
 mod google;
 mod insights;
 mod libraries;
@@ -264,9 +265,16 @@ fn import_blocking(state: &AppState, paths: Vec<String>, copy: bool) -> CmdResul
     let inputs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
 
     // Parsed in parallel; what is kept and copied is still decided file after file.
-    let files = fonts::font_files(&inputs);
+    let mut files = fonts::font_files(&inputs);
+    // Copies in the preferred format go first: of two files of one version, the first is kept.
+    let preference = formats::preferred();
+    files.sort_by_key(|f| std::cmp::Reverse(formats::rank(f, preference)));
     let scans = fonts::parallel_map(&files, |file| fonts::scan(file, added_at));
     for (file, scanned) in files.into_iter().zip(scans) {
+        if formats::is_blocked(&file, "", "") {
+            summary.blocked.push(file_name(&file));
+            continue;
+        }
         let scanned = match scanned {
             Ok(f) if !f.is_empty() => f,
             _ => {
@@ -274,6 +282,11 @@ fn import_blocking(state: &AppState, paths: Vec<String>, copy: bool) -> CmdResul
                 continue;
             }
         };
+        let web = scanned.iter().any(|f| formats::is_blocked(&file, &f.ps_name, &f.full_name));
+        if web {
+            summary.blocked.push(file_name(&file));
+            continue;
+        }
         let mut fresh: Vec<_> = scanned
             .iter()
             .filter(|f| {
@@ -415,6 +428,10 @@ fn activate_files(state: &AppState, os: &activation::Activator, paths: Vec<Strin
     };
     let mut errors = Vec::new();
     for path in &paths {
+        if scope != Scope::None && plugin_api::is_blocked_path(path, &library) {
+            errors.push(format!("{}: {}", file_name(Path::new(path)), formats::BLOCKED_MESSAGE));
+            continue;
+        }
         // Fonts in the OS folders are always active: nothing to (un)register.
         if fonts::is_system_path(Path::new(path)) {
             continue;
@@ -870,6 +887,12 @@ async fn document_activate(app: AppHandle, client: String, document: Option<Stri
     .map_err(|e| e.to_string())?
 }
 
+/// The preferred format ("any", "otf" or "ttf") and whether web fonts are kept out.
+#[tauri::command]
+fn font_preferences(format: String, block_web: bool) {
+    formats::configure(&format, block_web);
+}
+
 #[tauri::command]
 fn plugin_api_status() -> plugin_api::ApiStatus {
     plugin_api::status()
@@ -1026,6 +1049,7 @@ pub fn run() {
             google_download,
             plugin_api_status,
             plugin_api_config,
+            font_preferences,
             document_activate,
             plugins_list,
             plugin_install,
@@ -1355,6 +1379,27 @@ mod tests {
         fs::remove_file(&files[0]).unwrap();
         mark_available(&mut library.faces);
         assert!(!library.faces[0].available);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// A font found in a browser cache or a web-font folder is refused, with its name.
+    #[test]
+    fn import_blocks_web_fonts() {
+        let candidates = [
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "C:\\Windows\\Fonts\\arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ];
+        let Some(font) = candidates.iter().map(PathBuf::from).find(|p| p.exists()) else {
+            return;
+        };
+        let root = temp_root("web");
+        let state = AppState::for_tests(&root);
+        let cache = root.join("Google").join("Chrome").join("Default").join("Cache");
+        fs::create_dir_all(&cache).unwrap();
+        fs::copy(&font, cache.join("f_000001.ttf")).unwrap();
+        let summary = import_blocking(&state, vec![cache.to_string_lossy().into_owned()], false).unwrap();
+        assert_eq!((summary.imported, summary.blocked), (0, vec!["f_000001.ttf".to_string()]));
         let _ = fs::remove_dir_all(root);
     }
 

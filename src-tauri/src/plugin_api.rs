@@ -9,6 +9,7 @@
 use crate::activation::Activator;
 use crate::bridge::{self, Outcome, Selection};
 use crate::documents::{Change, DocumentFont};
+use crate::formats;
 use crate::library::manage;
 use crate::model::{every_copy, Face, Scope};
 use crate::versions::{self, Fit};
@@ -607,15 +608,32 @@ fn os_has(name: &str, system: &HashSet<&str>) -> bool {
     system.contains(name) || activation::font_available(name) == Some(true)
 }
 
+/// Whether this file is kept out as a web font, by its path or by the names of the fonts in it.
+pub fn is_blocked_path(path: &str, library: &[Face]) -> bool {
+    formats::blocking_web()
+        && (formats::is_web_path(Path::new(path))
+            || library.iter().any(|f| f.path == path && formats::is_web_name(&f.ps_name, &f.full_name)))
+}
+
+fn is_blocked_face(face: &Face) -> bool {
+    formats::is_blocked(Path::new(&face.path), &face.ps_name, &face.full_name)
+}
+
 /// The faces whose files are here, from every known library. The open one comes first.
+/// Web fonts (see `formats`) are left out when they are blocked.
 fn library_faces(state: &AppState) -> Vec<Face> {
+    library_faces_split(state).0
+}
+
+/// The usable faces, and the web fonts that are kept out.
+fn library_faces_split(state: &AppState) -> (Vec<Face>, Vec<Face>) {
     let open = current(state);
     let mut faces = open.lock().faces().unwrap_or_default();
     faces.extend(manage::faces_elsewhere(&state.data_dir, &machine(state), &open.id).unwrap_or_default());
     // Each version a library keeps is a copy of its own, the default one first.
     let mut faces = every_copy(&faces);
     faces.retain(|f| Path::new(&f.path).exists());
-    faces
+    faces.into_iter().partition(|f| !is_blocked_face(f))
 }
 
 /// Everything here that carries a PostScript name.
@@ -650,7 +668,17 @@ fn copies<'a>(name: &str, library: &'a [Face], scan: &'a [Face]) -> Copies<'a> {
 /// The copy to use: of the wanted version when there is one, already active when possible,
 /// otherwise the first found.
 fn pick_copy<'a>(copies: &[&'a Face], wanted: Option<&str>, active: impl Fn(&Face) -> bool) -> Option<&'a Face> {
-    let score = |f: &Face| (versions::fit(wanted, f.version.as_deref()), active(f));
+    pick_copy_in(copies, wanted, active, formats::preferred())
+}
+
+fn pick_copy_in<'a>(
+    copies: &[&'a Face],
+    wanted: Option<&str>,
+    active: impl Fn(&Face) -> bool,
+    preference: formats::Preference,
+) -> Option<&'a Face> {
+    // The right version first; of those, a copy already on stays; then the preferred format.
+    let score = |f: &Face| (versions::fit(wanted, f.version.as_deref()), active(f), formats::rank(Path::new(&f.path), preference));
     copies.iter().copied().reduce(|best, face| if score(face) > score(best) { face } else { best })
 }
 
@@ -857,7 +885,7 @@ fn activate_with(state: &AppState, activator: &Activator, fonts: &[Wanted], scop
     let mut results: BTreeMap<String, FontResult> = BTreeMap::new();
     let mut missing: Vec<String> = Vec::new();
 
-    let library = library_faces(state);
+    let (library, web) = library_faces_split(state);
     let mut choices: Vec<Choice> = Vec::new();
     for font in &wanted {
         match choose(state, font, &library, &scan.all, &system) {
@@ -904,7 +932,12 @@ fn activate_with(state: &AppState, activator: &Activator, fonts: &[Wanted], scop
         missing = fetch_from_google(state, missing, &asked, scope, &mut results);
     }
     for name in missing {
-        results.entry(name.clone()).or_insert_with(|| FontResult::new(&name, "missing"));
+        // A copy exists but is a web font: say why it was not activated.
+        let blocked = web.iter().any(|f| f.ps_name.eq_ignore_ascii_case(&name));
+        results.entry(name.clone()).or_insert_with(|| FontResult {
+            message: blocked.then(|| format!("The only copy {}", formats::BLOCKED_MESSAGE)),
+            ..FontResult::new(&name, "missing")
+        });
     }
     activation::finish_batch();
     wanted
@@ -1215,6 +1248,32 @@ mod tests {
     }
 
     /// Versions 1 and 2 of one font. A library holds one copy per name: they are in two.
+    #[test]
+    fn the_preferred_format_breaks_ties_between_copies_of_a_version() {
+        use formats::Preference::{Any, OpenType, TrueType};
+        let (ttf, otf) = (face(Path::new("/f/A.ttf"), "A-Regular", "1.0"), face(Path::new("/f/A.otf"), "A-Regular", "1.0"));
+        let old = face(Path::new("/f/Old.otf"), "A-Regular", "0.5");
+        let copies = [&ttf, &old, &otf];
+        let pick = |wanted, on: &str, pref| pick_copy_in(&copies, wanted, |f| f.path == on, pref).unwrap().path.clone();
+        assert_eq!(pick(Some("1.0"), "", OpenType), "/f/A.otf");
+        assert_eq!(pick(Some("1.0"), "", TrueType), "/f/A.ttf");
+        assert_eq!(pick(Some("1.0"), "", Any), "/f/A.ttf", "first found without a preference");
+        // The version still comes first, and a copy already on stays.
+        assert_eq!(pick(Some("0.5"), "", TrueType), "/f/Old.otf");
+        assert_eq!(pick(Some("1.0"), "/f/A.ttf", OpenType), "/f/A.ttf");
+    }
+
+    #[test]
+    fn web_fonts_are_kept_out_by_path_or_by_name() {
+        let cache = face(Path::new("/u/Library/Caches/Google/Chrome/Default/f.ttf"), "A-Regular", "1.0");
+        let subset = face(Path::new("/u/Fonts/A.ttf"), "A-Subset", "1.0");
+        let fine = face(Path::new("/u/Fonts/B.ttf"), "B-Regular", "1.0");
+        let library = [cache.clone(), subset.clone(), fine.clone()];
+        assert!(is_blocked_path(&cache.path, &library));
+        assert!(is_blocked_path(&subset.path, &library));
+        assert!(!is_blocked_path(&fine.path, &library));
+    }
+
     fn two_versions(ps_name: &str) -> (AppState, [String; 2]) {
         let data = std::env::temp_dir().join(format!("typeshelf-api-{}", uuid::Uuid::new_v4()));
         let state = AppState::for_tests(&data);

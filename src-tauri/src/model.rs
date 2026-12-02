@@ -201,6 +201,8 @@ pub struct ImportSummary {
     /// Other versions of fonts already there, kept beside them.
     pub versions: usize,
     pub skipped: usize,
+    /// Files kept out because they come from the web (browser caches, web-font folders).
+    pub blocked: Vec<String>,
     pub failures: Vec<String>,
 }
 

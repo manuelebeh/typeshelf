@@ -364,6 +364,19 @@ const settings = {
   set pluginsAsk(v: boolean) {
     store("pluginsAsk", String(v));
   },
+  get fontFormat(): "any" | "otf" | "ttf" {
+    const v = stored("fontFormat", "any");
+    return v === "otf" || v === "ttf" ? v : "any";
+  },
+  set fontFormat(v: "any" | "otf" | "ttf") {
+    store("fontFormat", v);
+  },
+  get blockWebFonts() {
+    return stored("blockWebFonts", "true") !== "false";
+  },
+  set blockWebFonts(v: boolean) {
+    store("blockWebFonts", String(v));
+  },
   get pluginsFamily() {
     return stored("pluginsFamily", "false") === "true";
   },
@@ -797,6 +810,11 @@ function showPluginStatus(status: PluginApiStatus | null) {
       : status.listening
         ? t("Listening on 127.0.0.1:{port}.", { port: status.port })
         : (status.error ?? t("Starting…"));
+}
+
+/** Hands the font format preference and the web-font block to the backend. */
+function configureFonts() {
+  api.fontPreferences(settings.fontFormat, settings.blockWebFonts).catch(() => {});
 }
 
 async function configurePlugins() {
@@ -1240,7 +1258,11 @@ async function importPaths(paths: string[]) {
   if (summary.versions) parts.push(tn(summary.versions, "{n} new version kept", "{n} new versions kept"));
   if (summary.skipped) parts.push(t("{n} already present", { n: summary.skipped }));
   if (summary.failures.length) parts.push(t("{n} unreadable", { n: summary.failures.length }));
-  toast(parts.join(" · "), summary.imported + summary.versions === 0 && summary.failures.length > 0);
+  if (summary.blocked.length) parts.push(tn(summary.blocked.length, "{n} web font blocked", "{n} web fonts blocked"));
+  toast(
+    parts.join(" · "),
+    summary.imported + summary.versions === 0 && (summary.failures.length > 0 || summary.blocked.length > 0),
+  );
 }
 
 /** Copies installed font files into the library folder. */
@@ -4413,6 +4435,8 @@ function wire() {
     $("#library-path").textContent = state.lib?.root ?? "";
     $<HTMLInputElement>("#setting-google").checked = settings.google;
     $<HTMLInputElement>("#setting-google-cjk").checked = settings.googleCjk;
+    $<HTMLSelectElement>("#setting-font-format").value = settings.fontFormat;
+    $<HTMLInputElement>("#setting-block-web").checked = settings.blockWebFonts;
     $<HTMLInputElement>("#setting-plugins").checked = settings.plugins;
     $<HTMLInputElement>("#setting-plugins-google").checked = settings.pluginsGoogle;
     $<HTMLInputElement>("#setting-plugins-google").disabled = !settings.plugins;
@@ -4498,6 +4522,14 @@ function wire() {
     const button = (e.target as HTMLElement).closest<HTMLButtonElement>("button");
     if (button?.dataset.pluginInstall) installPlugin(button.dataset.pluginInstall, button);
     else if (button?.dataset.pluginRemove) removePlugin(button.dataset.pluginRemove, button);
+  });
+  $<HTMLSelectElement>("#setting-font-format").addEventListener("change", (e) => {
+    settings.fontFormat = (e.target as HTMLSelectElement).value as "any" | "otf" | "ttf";
+    configureFonts();
+  });
+  $<HTMLInputElement>("#setting-block-web").addEventListener("change", (e) => {
+    settings.blockWebFonts = (e.target as HTMLInputElement).checked;
+    configureFonts();
   });
   $<HTMLInputElement>("#setting-plugins-google").addEventListener("change", (e) => {
     settings.pluginsGoogle = (e.target as HTMLInputElement).checked;
@@ -4597,6 +4629,7 @@ async function start() {
   wire();
   await reload();
   loadSystemFonts();
+  configureFonts();
   configurePlugins();
   // Not right at the start: the library and the plugins come first.
   window.setTimeout(maybeCheckForUpdate, 10_000);
