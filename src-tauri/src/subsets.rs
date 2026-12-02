@@ -115,6 +115,14 @@ pub fn reported(state: &AppState) -> Result<std::collections::HashMap<String, Sc
     Ok(map)
 }
 
+/// The files a plugin turned on by itself, named as `reported` names them.
+pub fn reported_auto(state: &AppState) -> Result<Vec<String>, String> {
+    let machine = machine(state);
+    let extracted: std::collections::HashMap<String, String> =
+        machine.extracted_all()?.into_iter().map(|(file, path, index)| (file, format!("{path}#{index}"))).collect();
+    Ok(machine.auto_activated()?.into_iter().map(|file| extracted.get(&file).cloned().unwrap_or(file)).collect())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

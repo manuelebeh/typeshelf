@@ -27,6 +27,7 @@ const PATHS: Record<string, string> = {
   imported: `<path d="M12 4v10M8 10.5l4 4 4-4"/><path d="M4.5 15.5v2.5a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-2.5"/>`,
   temporary: `<circle cx="12" cy="12" r="8.5" stroke-dasharray="2.6 2.4"/><path d="M12 8v4.2l2.6 1.6"/>`,
   inactive: `<circle cx="12" cy="12" r="8.5"/>`,
+  auto: `<circle cx="12" cy="12" r="8.5"/><path d="m12.8 7-3.3 5.6h3l-.6 4.4 3.3-5.6h-3z"/>`,
   globe: `<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.6 3.5 5.4 3.5 8.5s-1.1 5.9-3.5 8.5c-2.4-2.6-3.5-5.4-3.5-8.5s1.1-5.9 3.5-8.5z"/>`,
   cloud: `<path d="M7.2 18.5h9.6a4 4 0 0 0 .5-7.97 5.5 5.5 0 0 0-10.6 1.3A3.4 3.4 0 0 0 7.2 18.5z"/>`,
   refresh: `<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/>`,

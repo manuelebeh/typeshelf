@@ -656,5 +656,6 @@ export const fr: Record<string, string> = {
   "Activating…": "Activation…",
   "Could not copy.": "Copie impossible.",
   "Ask before activating when a document opens": "Demander avant d'activer à l'ouverture d'un document",
+  "Auto-activated": "Activées automatiquement",
   "Activate the whole family when a document asks for one style": "Activer toute la famille quand un document demande un seul style",
 };

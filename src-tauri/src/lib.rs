@@ -176,6 +176,7 @@ fn library_blocking(state: &AppState) -> CmdResult<Library> {
             smart_sets: session.smart_sets()?,
             notes: session.notes()?,
             activation: subsets::reported(state)?,
+            auto_activated: subsets::reported_auto(state)?,
             fonts_dir: library.fonts_dir().to_string_lossy().into_owned(),
         }
     };

@@ -149,6 +149,8 @@ export interface Library {
   /** family name → note */
   notes: Record<string, string>;
   activation: Record<string, Scope>;
+  /** The files (named like `activation` names them) a plugin turned on by itself. */
+  autoActivated: string[];
   fontsDir: string;
 }
 
