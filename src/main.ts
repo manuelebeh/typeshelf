@@ -4,7 +4,7 @@ import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { COMPARE_COLORS, COMPARE_MAX, compareSvgs, metricsTable, type Compared, type CompareMode } from "./compare";
-import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type IconGlyph, type FaceDetails, type Instance, type GoogleCatalog, type GoogleFamily, type GoogleInstalled, type DuplicateCopy, type DuplicateGroup, type Collection, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type FontUsage, type DocumentReport, type HostState, type PluginApiStatus, type PluginInstallState, type Scope, type UpdateInfo, type SmartSet, type Tag } from "./api";
+import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type IconGlyph, type FaceDetails, type Instance, type GoogleCatalog, type GoogleFamily, type GoogleInstalled, type DuplicateCopy, type DuplicateGroup, type Collection, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type FontUsage, type DocumentReport, type HostState, type MigrationSource, type PluginApiStatus, type PluginInstallState, type Scope, type UpdateInfo, type SmartSet, type Tag } from "./api";
 import {
   categoryLabel,
   classOf,
@@ -1606,10 +1606,10 @@ const setStarredAll = (families: Family[], starred: boolean) =>
     for (const fam of families) await api.setStarred(fam.name, starred);
   });
 
-async function importPaths(paths: string[]) {
+async function importPaths(paths: string[], folders = settings.folderCollections) {
   if (!paths.length || !canEdit()) return;
   toast(t("Importing…"), false, 60_000);
-  const summary = await run(api.importPaths(paths, settings.copyOnImport, settings.folderCollections));
+  const summary = await run(api.importPaths(paths, settings.copyOnImport, folders));
   if (!summary) return;
   const parts: string[] = [];
   if (summary.imported || !summary.versions) parts.push(tn(summary.imported, "{n} style imported", "{n} styles imported"));
@@ -5392,6 +5392,14 @@ function wire() {
       toast(String(err), true);
     }
   });
+  $("#migrate-open").addEventListener("click", () => void showMigration());
+  $("#migrate-close").addEventListener("click", () => $<HTMLDialogElement>("#migrate-dialog").close());
+  $("#migrate-folder").addEventListener("click", async () => {
+    const picked = await open({ directory: true, multiple: false }).catch(() => null);
+    if (!picked) return;
+    $<HTMLDialogElement>("#migrate-dialog").close();
+    void importPaths([picked as string], true);
+  });
   $("#reveal-library").addEventListener("click", () => {
     if (state.lib) revealItemInDir(state.lib.root).catch((e) => toast(String(e), true));
   });
@@ -5483,6 +5491,32 @@ async function configureTray() {
   } catch (e) {
     toast(String(e), true);
   }
+}
+
+/** The dialog that imports the fonts another manager kept. */
+async function showMigration() {
+  const dialog = $<HTMLDialogElement>("#migrate-dialog");
+  const list = $("#migrate-list");
+  list.innerHTML = `<p class="hint">${esc(t("Looking…"))}</p>`;
+  if (!dialog.open) dialog.showModal();
+  const sources: MigrationSource[] = await api.migrationSources().catch(() => []);
+  list.innerHTML = sources.length
+    ? sources
+        .map(
+          (s, i) => `<div class="migrate-item">
+            <div class="plugin-text"><strong>${esc(s.name)}</strong>
+              <span class="hint">${esc(tn(s.fonts, "{n} font file", "{n} font files"))}${s.more ? "+" : ""} · ${esc(s.path)}</span></div>
+            <button type="button" data-migrate="${i}">${esc(t("Import"))}</button>
+          </div>`,
+        )
+        .join("")
+    : `<p class="hint">${esc(t("No other font manager found. Choose the folder where it keeps its fonts."))}</p>`;
+  list.onclick = (e) => {
+    const index = (e.target as HTMLElement).closest<HTMLElement>("[data-migrate]")?.dataset.migrate;
+    if (index === undefined) return;
+    dialog.close();
+    void importPaths([sources[+index].path], true);
+  };
 }
 
 async function importDialog(directory = false) {
