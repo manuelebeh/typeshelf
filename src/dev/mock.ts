@@ -3,7 +3,7 @@
  * is opened in a regular browser. It never ships: main.ts loads it only in dev mode
  * outside Tauri. Previews use fonts bundled with macOS.
  */
-import type { Traits, BridgeResult, Collection, DuplicateCopy, DuplicateGroup, Insights, Face, FaceDetails, GoogleFamily, Library, LibraryInfo, PluginInstallState, Scope, SmartSet, Tag, DesignSelection } from "../api";
+import type { DocumentReport, Traits, BridgeResult, Collection, DuplicateCopy, DuplicateGroup, Insights, Face, FaceDetails, GoogleFamily, Library, LibraryInfo, PluginInstallState, Scope, SmartSet, Tag, DesignSelection } from "../api";
 
 const SUP = "/System/Library/Fonts/Supplemental";
 let n = 0;
@@ -67,6 +67,20 @@ const face = (path: string, family: string, style: string, extra: Partial<Face> 
   importedOn: null,
   ...extra,
 });
+
+/** A document a plugin reported, for the card of its fonts. */
+const report: DocumentReport = {
+  client: "Photoshop",
+  document: "Poster.psd",
+  updatedAt: Date.now() / 1000,
+  fonts: [
+    { name: "Georgia-Regular", state: "inactive", family: "Georgia", version: "Version 5.0", wantedVersion: "5.0", replaced: null, source: null, inLibrary: true, message: null },
+    { name: "Arial-BoldMT", state: "otherVersion", family: "Arial", version: "Version 5.0", wantedVersion: "7.0", replaced: null, source: null, inLibrary: true, message: null },
+    { name: "Roboto-Medium", state: "missing", family: null, version: null, wantedVersion: null, replaced: null, source: null, inLibrary: false, message: null },
+    { name: "Brand-Display", state: "missing", family: null, version: null, wantedVersion: null, replaced: null, source: null, inLibrary: false, message: null },
+    { name: "Verdana", state: "available", family: "Verdana", version: "Version 5.0", wantedVersion: null, replaced: null, source: null, inLibrary: true, message: null },
+  ],
+};
 
 const faces: Face[] = [
   face(`${SUP}/Georgia.ttf`, "Georgia", "Regular", {
@@ -556,7 +570,15 @@ Object.assign(commands, {
       { name: "Illustrator", document: "Logo.ai", can: ["apply", "selection"] },
     ].slice(0, Number(new URLSearchParams(location.search).get("apps") ?? 1)),
   // ?document=1 sends the card of a document, as a plugin would.
-  document_reports: () => [],
+  document_reports: () => [report],
+  document_activate: ({ names, google }: { names: string[]; google: boolean }) => {
+    for (const f of report.fonts) {
+      if (names.length && !names.includes(f.name)) continue;
+      if (f.state === "inactive" || f.state === "otherVersion") Object.assign(f, { state: "activated", source: "library", version: f.wantedVersion ?? f.version });
+      else if (f.state === "missing" && google) Object.assign(f, { state: "activated", source: "google" });
+    }
+    report.updatedAt = Date.now() / 1000;
+  },
   bridge_apply: () => answer("apply"),
   bridge_request_selection: () => answer("selection"),
 });

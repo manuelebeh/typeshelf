@@ -907,6 +907,9 @@ let documentReports: DocumentReport[] = [];
 /** The document whose card is shown. */
 let shownDocument: { client: string; document: string | null } | null = null;
 
+/** An activation asked from the card is under way. */
+let documentBusy = false;
+
 const reportKey = (r: { client: string; document: string | null }) => `${r.client}\n${r.document ?? ""}`;
 const reportTitle = (r: DocumentReport) => (r.document ? `${r.client} · ${r.document}` : r.client);
 const shortVersion = (version: string | null) => version?.match(/\d+(\.\d+)*/)?.[0] ?? "";
@@ -967,6 +970,46 @@ function documentFontDetail(font: DocumentFont): string {
   return parts.join(", ");
 }
 
+/** What a font of the card can be asked to do, if anything. */
+function documentAction(font: DocumentFont): string | null {
+  switch (font.state) {
+    case "inactive":
+      return t("Activate");
+    case "otherVersion":
+      return font.inLibrary && font.wantedVersion ? t("Activate version {version}", { version: shortVersion(font.wantedVersion) }) : null;
+    case "missing":
+      return settings.pluginsGoogle ? t("Try Google Fonts") : null;
+    default:
+      return null;
+  }
+}
+
+const toActivate = (report: DocumentReport) => report.fonts.filter((f) => documentAction(f) !== null);
+const missingNames = (report: DocumentReport) => report.fonts.filter((f) => f.state === "missing" || f.state === "error").map((f) => f.name);
+
+/** Turns on fonts of the card shown; the card follows the report the backend sends back. */
+async function activateDocumentFonts(names: string[]) {
+  const shown = shownDocument;
+  if (!shown || documentBusy) return;
+  documentBusy = true;
+  const current = () => documentReports.find((r) => reportKey(r) === reportKey(shown));
+  const redraw = () => {
+    const report = current();
+    if (report) renderDocumentCard(report);
+  };
+  redraw();
+  try {
+    await api.documentActivate(shown.client, shown.document, names, settings.pluginsGoogle);
+  } catch (e) {
+    toast(String(e), true);
+  } finally {
+    documentBusy = false;
+    // The event normally brought the new state; asking again does not depend on it.
+    documentReports = await api.documentReports().catch(() => documentReports);
+    redraw();
+  }
+}
+
 function renderDocumentCard(report: DocumentReport) {
   shownDocument = { client: report.client, document: report.document };
   const badge = pluginBadge(report.client.toLowerCase().replace(/ /g, "-"));
@@ -976,12 +1019,20 @@ function renderDocumentCard(report: DocumentReport) {
     const version = shortVersion(font.version);
     const detail = documentFontDetail(font);
     const family = font.family && libraryFamilyFor(font.family) ? font.family : null;
+    const action = documentAction(font);
     return `<li class="${font.state}">
       <span class="document-name"><span class="mono">${esc(font.name)}</span>${detail ? `<span class="muted small">${esc(detail)}</span>` : ""}</span>
       <span class="muted small mono">${version ? `v${esc(version)}` : ""}</span>
+      ${action ? `<button type="button" class="link" data-activate="${esc(font.name)}"${documentBusy ? " disabled" : ""}>${esc(action)}</button>` : ""}
       ${family ? `<button type="button" class="link" data-family="${esc(family)}">${t("Show in library")}</button>` : ""}
     </li>`;
   };
+  const all = $<HTMLButtonElement>("#document-activate-all");
+  const todo = toActivate(report);
+  all.hidden = todo.length < 2;
+  all.disabled = documentBusy;
+  all.textContent = documentBusy ? t("Activating…") : t("Activate all");
+  $("#document-copy-missing").hidden = !missingNames(report).length;
   const list = $("#document-fonts");
   // Kept open across updates of the card.
   const unfolded = !!list.querySelector("details[open]");
@@ -4549,10 +4600,24 @@ async function start() {
     },
   );
   $("#document-fonts").addEventListener("click", (e) => {
+    const name = (e.target as HTMLElement).closest<HTMLElement>("[data-activate]")?.dataset.activate;
+    if (name) return void activateDocumentFonts([name]);
     const family = (e.target as HTMLElement).closest<HTMLElement>("[data-family]")?.dataset.family;
     if (!family) return;
     $<HTMLDialogElement>("#document-dialog").close();
     showInLibrary(family);
+  });
+  $("#document-activate-all").addEventListener("click", () => {
+    const report = documentReports.find((r) => shownDocument && reportKey(r) === reportKey(shownDocument));
+    if (report) void activateDocumentFonts(toActivate(report).map((f) => f.name));
+  });
+  $("#document-copy-missing").addEventListener("click", () => {
+    const report = documentReports.find((r) => shownDocument && reportKey(r) === reportKey(shownDocument));
+    const names = report ? missingNames(report) : [];
+    navigator.clipboard.writeText(names.join("\n")).then(
+      () => toast(tn(names.length, "{n} name copied", "{n} names copied")),
+      () => toast(t("Could not copy."), true),
+    );
   });
   listen<BridgeResult>("bridge-result", (e) => onBridgeResult(e.payload)).catch(() => {
     /* not running inside Tauri */

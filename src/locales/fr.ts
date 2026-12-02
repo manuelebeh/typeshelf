@@ -634,4 +634,12 @@ export const fr: Record<string, string> = {
   "Unpin": "Désépingler",
   "Keep in view": "Garder en vue",
   "Drag to reorder": "Glisser pour réordonner",
+  "Activate version {version}": "Activer la version {version}",
+  "Try Google Fonts": "Chercher sur Google Fonts",
+  "Activate all": "Tout activer",
+  "Copy the missing": "Copier les manquantes",
+  "{n} name copied": "{n} nom copié",
+  "{n} names copied": "{n} noms copiés",
+  "Activating…": "Activation…",
+  "Could not copy.": "Copie impossible.",
 };
