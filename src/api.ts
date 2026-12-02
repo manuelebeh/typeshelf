@@ -317,6 +317,15 @@ export interface PluginApiStatus {
   error: string | null;
 }
 
+export interface MigrationSource {
+  id: string;
+  name: string;
+  path: string;
+  fonts: number;
+  /** More than `fonts`: the count stopped. */
+  more: boolean;
+}
+
 export interface HostState {
   name: string;
   enabled: boolean;
@@ -480,6 +489,8 @@ export const api = {
   pluginApiConfig: (enabled: boolean, google: boolean, family: boolean, ask: boolean) =>
     invoke<PluginApiStatus>("plugin_api_config", { enabled, google, family, ask }),
   /** Applications Typeshelf scripts itself (macOS): Pages, Keynote, Word… */
+  /** Font stores other managers left on this computer (Suitcase Fusion, FontExplorer X). */
+  migrationSources: () => invoke<MigrationSource[]>("migration_sources"),
   hostsStatus: () => invoke<HostState[]>("hosts_status"),
   hostsConfig: (enabled: string[]) => invoke<HostState[]>("hosts_config", { enabled }),
   pluginsList: () => invoke<PluginInstallState[]>("plugins_list"),

@@ -1088,3 +1088,10 @@ button.link.copy-folder { margin: 0; padding: 0; font-size: 11px; color: var(--m
 .icon-label { font-size: 10.5px; color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .icon-empty { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; padding: 30px 6px; color: var(--muted); }
 .family-list.icons .more-button { grid-column: 1 / -1; }
+
+dialog.migrate { width: 480px; }
+.migrate-body { padding: 4px 20px 12px; display: flex; flex-direction: column; gap: 12px; }
+.migrate-item { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
+.migrate-item + .migrate-item { border-top: 1px solid var(--line); }
+.migrate-item .plugin-text { flex: 1; min-width: 0; }
+.migrate-item .plugin-text .hint { overflow-wrap: anywhere; }

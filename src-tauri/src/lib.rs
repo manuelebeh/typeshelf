@@ -11,6 +11,7 @@ mod insights;
 mod libraries;
 mod library;
 mod machine;
+mod migrate_from;
 mod model;
 mod plugin_api;
 mod plugin_install;
@@ -1480,6 +1481,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            migrate_from::migration_sources,
             load_library,
             system_fonts,
             insights,
