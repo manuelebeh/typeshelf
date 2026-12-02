@@ -79,7 +79,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 fn unhex(text: &[u8]) -> Vec<u8> {
     let digits: Vec<u8> = text.iter().filter_map(|b| (*b as char).to_digit(16).map(|d| d as u8)).collect();
-    digits.chunks_exact(2).map(|p| p[0] << 4 | p[1]).collect()
+    digits.iter().step_by(2).zip(digits.iter().skip(1).step_by(2)).map(|(high, low)| high << 4 | low).collect()
 }
 
 // ------------------------------------------------------------------ encryption
