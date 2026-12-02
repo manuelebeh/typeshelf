@@ -1384,7 +1384,7 @@ fn plugin_env(app: &AppHandle) -> CmdResult<plugin_install::Env> {
     plugin_install::Env::new(resources, data_dir).ok_or_else(|| "Plugins cannot be installed on this system".to_string())
 }
 
-/// The bundled plugins and whether each one is installed. Empty where none applies (Linux).
+/// The bundled plugins and whether each one is installed. Only Figma's on Linux.
 #[tauri::command]
 async fn plugins_list(app: AppHandle) -> CmdResult<Vec<plugin_install::PluginState>> {
     tauri::async_runtime::spawn_blocking(move || Ok(plugin_env(&app).map(|env| plugin_install::list(&env)).unwrap_or_default()))

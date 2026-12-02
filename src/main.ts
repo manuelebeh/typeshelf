@@ -1139,7 +1139,7 @@ async function renderPluginList() {
   }
   $("#plugin-cep-hint").hidden = !plugins.some((p) => p.id === "illustrator" || p.id === "after-effects");
   if (!plugins.length) {
-    list.innerHTML = `<p class="hint">${esc(t("The plugins are for macOS and Windows."))}</p>`;
+    list.innerHTML = `<p class="hint">${esc(t("The plugins are for macOS, Windows and Linux."))}</p>`;
     return;
   }
   list.innerHTML = plugins
