@@ -34,6 +34,8 @@ tiny_http = "0.12.0"
 gethostname = "1"
 unicode-normalization = "0.1"
 base64 = "0.22"
+flate2 = "1"
+brotli-decompressor = "5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"

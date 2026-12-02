@@ -24,6 +24,7 @@ mod tray;
 mod type1;
 mod updates;
 mod versions;
+mod woff;
 
 use library::journal::Op;
 use library::{manage, OpenLibrary};
@@ -305,8 +306,17 @@ fn import_with(
     // Classic Mac files become plain font files, which are what the library then keeps.
     for classic in &found.classic {
         let converted = state.data_dir.join("converted");
-        let mut extracted = resfork::extract(classic, &converted);
-        if extracted.is_empty() {
+        let mut extracted = if woff::has_woff_extension(classic) {
+            // Web fonts are kept out while blocking is on; otherwise they are unpacked into plain fonts.
+            if formats::is_blocked(classic, "", "") {
+                summary.blocked.push(file_name(classic));
+                continue;
+            }
+            woff::convert(classic, &converted).into_iter().collect()
+        } else {
+            resfork::extract(classic, &converted)
+        };
+        if extracted.is_empty() && !woff::has_woff_extension(classic) {
             extracted = type1::convert(classic, &converted).into_iter().collect();
         }
         if extracted.is_empty() {
@@ -2053,13 +2063,13 @@ mod tests {
         fs::create_dir_all(top.join("Bold")).unwrap();
         fs::copy(&regular, top.join("a.ttf")).unwrap();
         fs::copy(&bold, top.join("Bold").join("b.ttf")).unwrap();
-        fs::write(top.join("c.woff2"), b"web").unwrap();
+        fs::write(top.join("c.eot"), b"web").unwrap();
         fs::write(top.join("._hidden.woff"), b"junk").unwrap();
         let path = top.to_string_lossy().into_owned();
 
         let summary = import_with(&state, vec![path.clone()], false, formats::Preference::Any, true).unwrap();
         assert!(summary.imported >= 2, "{summary:?}");
-        assert_eq!((summary.collections, summary.unsupported.clone()), (2, vec!["c.woff2".to_string()]));
+        assert_eq!((summary.collections, summary.unsupported.clone()), (2, vec!["c.eot".to_string()]));
         assert!(summary.failures.is_empty());
         let library = library_blocking(&state).unwrap();
         let named = |name: &str| library.collections.iter().find(|c| c.name == name).unwrap();
@@ -2079,6 +2089,43 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    /// The web-font switch is shared by the whole process: the tests that read or change it take turns.
+    static WEB_FONTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// A web font is imported through the plain font unpacked from it when blocking is off, and refused by name when on.
+    #[test]
+    fn import_unpacks_web_fonts() {
+        let Some((regular, _)) = two_fonts() else { return };
+        let Ok(font) = fs::read(&regular) else { return };
+        let _turn = WEB_FONTS.lock().unwrap_or_else(|e| e.into_inner());
+        let root = temp_root("woff");
+        let state = AppState::for_tests(&root);
+        let folder = root.join("Web");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("Sans.woff"), woff::tests::wrap_woff(&font)).unwrap();
+        fs::write(folder.join("Broken.woff2"), b"wOF2 not really").unwrap();
+        let path = folder.to_string_lossy().into_owned();
+
+        formats::configure("any", true);
+        let blocked = import_with(&state, vec![path.clone()], false, formats::Preference::Any, false).unwrap();
+        assert_eq!(blocked.imported, 0, "{blocked:?}");
+        assert_eq!(blocked.blocked.len(), 2, "{blocked:?}");
+
+        formats::configure("any", false);
+        let summary = import_with(&state, vec![path], false, formats::Preference::Any, false);
+        formats::configure("any", true);
+        let summary = summary.unwrap();
+        assert!(summary.imported >= 1 && summary.failures.is_empty() && summary.blocked.is_empty(), "{summary:?}");
+        assert_eq!(summary.unsupported, vec!["Broken.woff2".to_string()]);
+        let faces = current(&state).lock().faces().unwrap();
+        assert!(
+            faces.iter().any(|f| f.path.contains("converted") && f.path.ends_with(".ttf")),
+            "{:?}",
+            faces.iter().map(|f| &f.path).collect::<Vec<_>>()
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
     /// A font found in a browser cache or a web-font folder is refused, with its name.
     #[test]
     fn import_blocks_web_fonts() {
@@ -2090,6 +2137,7 @@ mod tests {
         let Some(font) = candidates.iter().map(PathBuf::from).find(|p| p.exists()) else {
             return;
         };
+        let _turn = WEB_FONTS.lock().unwrap_or_else(|e| e.into_inner());
         let root = temp_root("web");
         let state = AppState::for_tests(&root);
         let cache = root.join("Google").join("Chrome").join("Default").join("Cache");
