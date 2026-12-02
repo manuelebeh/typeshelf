@@ -652,9 +652,9 @@ const DESIGN_APPS: [&str; 15] = [
     "Excel",
 ];
 
-/// `squash`, with the program of After Effects ("AfterFX") under its application's name.
+/// `squash`, with the programs of After Effects ("AfterFX") and PowerPoint ("POWERPNT") under their applications' names.
 fn app_key(name: &str) -> String {
-    squash(name).replace("afterfx", "aftereffects")
+    squash(name).replace("afterfx", "aftereffects").replace("powerpnt", "powerpoint")
 }
 
 /// The name of the connected plugin that belongs to the application `owner` ("Adobe Photoshop 2026").
