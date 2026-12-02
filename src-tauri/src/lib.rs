@@ -1079,6 +1079,19 @@ async fn language_support(app: AppHandle, id: String, samples: Vec<String>) -> C
     .map_err(|e| e.to_string())?
 }
 
+/// For each (face id, text) pair, the characters of the text the face cannot draw.
+/// A face that is not found gives an empty list: the preview then simply shows no mark.
+#[tauri::command]
+async fn missing_characters(app: AppHandle, requests: Vec<(String, String)>) -> CmdResult<Vec<Vec<u32>>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let jobs: Vec<_> = requests.into_iter().map(|(id, text)| (lookup_face(&state, &id), text)).collect();
+        Ok(fonts::parallel_map(&jobs, |(face, text)| face.as_ref().and_then(|f| fonts::missing(Path::new(&f.path), f.face_index, text).ok()).unwrap_or_default()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Serves `tsfont://localhost/<face id>` so the web view can preview any face,
 /// activated or not, including faces inside .ttc/.otc collections.
 fn serve_font(app: &AppHandle, uri_path: &str) -> Response<Vec<u8>> {
@@ -1333,6 +1346,7 @@ pub fn run() {
             delete_smart_set,
             face_details,
             language_support,
+            missing_characters,
             google_catalog,
             google_download,
             plugin_api_status,

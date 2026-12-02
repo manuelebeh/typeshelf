@@ -2194,6 +2194,7 @@ interface ListItem {
 const familyList: VirtualList = new VirtualList($("#family-list"), () =>
   loadWaiting($("#family-list"), state.lib?.id ?? "", () => familyList.moving),
 );
+familyList.onDraw = scheduleMissing;
 let listItems: ListItem[] = [];
 
 const CARD_MIN_WIDTH = 290;
@@ -2706,7 +2707,7 @@ function renderRow(fam: Family): string {
   return `<div class="t-row${isSelected(fam.key) ? " selected" : ""}${act === "missing" ? " missing" : ""}" data-family="${esc(fam.key)}" draggable="true">
       <span>${many ? `<button class="chevron${open ? " open" : ""}" data-action="expand" aria-label="${esc(t("Show the styles"))}">${icon("chevron", 14)}</button>` : ""}</span>
       <span class="dot ${act}" title="${esc(activationLabels()[act])}"></span>
-      <span class="t-preview" ${previewAttrs(cardFace(fam))}>${esc(previewTextOf(fam.name))}</span>
+      <span class="t-preview" ${previewAttrs(cardFace(fam))}>${markMissing(previewTextOf(fam.name), cardFace(fam))}</span>
       <span class="t-name">${esc(fam.name)}${many ? ` <span class="muted">(${fam.faces.length})</span>` : ""} ${currentPill(fam)} ${chips(fam)}${state.sidebar === "used" && fam.used ? ` <span class="muted small">${esc(usedLabel(fam))}</span>` : ""}</span>
       <span class="t-center">${starButton(fam)}</span>
       <span class="muted">${formatOf(fam.rep.path)}</span>
@@ -2718,7 +2719,7 @@ function renderRow(fam: Family): string {
 function renderFaceRow(fam: Family, f: Face): string {
   return `<div class="t-row t-face" data-family="${esc(fam.key)}" data-face="${esc(f.id)}">
         <span></span><span></span>
-        <span class="t-preview" ${previewAttrs(f)}>${esc(previewTextOf(f.fullName))}</span>
+        <span class="t-preview" ${previewAttrs(f)}>${markMissing(previewTextOf(f.fullName), f)}</span>
         <span class="t-name">${esc(f.style)} <span class="muted">· ${f.weight}${f.italic ? ` · ${t("italic")}` : ""}</span></span>
         <span></span>
         <span class="muted">${formatOf(f.path)}</span>
@@ -2923,7 +2924,7 @@ const designFrameMode = () => frameMode(state.design!.selection, stored("designF
 /** The preview of a card, which keeps the lines of the selected text. */
 function cardPreview(fam: Family): string {
   const attrs = previewAttrs(cardFace(fam));
-  if (!designActive()) return `<div class="preview" ${attrs}>${esc(state.previewText || fam.name)}</div>`;
+  if (!designActive()) return `<div class="preview" ${attrs}>${markMissing(state.previewText || fam.name, cardFace(fam))}</div>`;
   const { selection } = state.design!;
   const lines = designLines(selection.text);
   if (designFrameMode() !== "text") {
@@ -2934,11 +2935,72 @@ function cardPreview(fam: Family): string {
   return `<div class="preview${lines.length > MAX_LINES ? " more" : ""}" ${attrs}><span class="design-run">${text}</span></div>`;
 }
 
+/** What each face cannot draw of a preview text, by "file id|text". Asked once the rows are on screen. */
+const missingChars = new Map<string, Set<number>>();
+const askingMissing = new Set<string>();
+const MISSING_CACHE = 4000;
+const MISSING_BATCH = 120;
+const MISSING_TEXT = 200;
+let missingTimer = 0;
+
+/** The text of a preview, with the characters the face has no glyph for marked. */
+function markMissing(text: string, face: Face): string {
+  const gone = designActive() ? undefined : missingChars.get(`${fileId(face)}|${text}`);
+  if (!gone?.size) return esc(text);
+  const title = esc(t("This style has no glyph for this character"));
+  return [...text].map((c) => (gone.has(c.codePointAt(0)!) ? `<span class="missing" title="${title}">${esc(c)}</span>` : esc(c))).join("");
+}
+
+function scheduleMissing() {
+  clearTimeout(missingTimer);
+  missingTimer = window.setTimeout(() => void syncMissing(), 150);
+}
+
+/** Asks for the missing characters of the previews on screen, then marks them in place. */
+async function syncMissing() {
+  if (designActive() || !familyList.active || familyList.moving) return;
+  const wanted = new Map<string, [string, string]>();
+  $("#family-list")
+    .querySelectorAll<HTMLElement>("[data-pf]")
+    .forEach((el) => {
+      const text = el.textContent ?? "";
+      const key = `${el.dataset.pf}|${text}`;
+      if (text && text.length <= MISSING_TEXT && !missingChars.has(key) && !askingMissing.has(key)) wanted.set(key, [el.dataset.pf!, text]);
+    });
+  const batch = [...wanted].slice(0, MISSING_BATCH);
+  if (!batch.length) return;
+  for (const [key] of batch) askingMissing.add(key);
+  let found: number[][] = [];
+  try {
+    found = await api.missingCharacters(batch.map(([, request]) => request));
+  } catch {
+    // The previews just show no mark.
+  }
+  if (missingChars.size > MISSING_CACHE) missingChars.clear();
+  batch.forEach(([key], i) => {
+    askingMissing.delete(key);
+    missingChars.set(key, new Set(found[i] ?? []));
+  });
+  paintMissing();
+  if (wanted.size > batch.length) scheduleMissing();
+}
+
+/** Marks the characters in the previews already on screen. */
+function paintMissing() {
+  $("#family-list")
+    .querySelectorAll<HTMLElement>("[data-pf]")
+    .forEach((el) => {
+      if (el.dataset.hover || el.querySelector(".missing")) return;
+      const text = el.textContent ?? "";
+      if (missingChars.get(`${el.dataset.pf}|${text}`)?.size) el.innerHTML = markMissing(text, { id: el.dataset.pf!, previewId: el.dataset.pf } as Face);
+    });
+}
+
 /** Attributes of a preview in the list. While it scrolls, a font not declared yet waits: loading
  * it on the way would stall the scroll. */
 function previewAttrs(face: Face): string {
   const waits = familyList.moving && !isDeclared(state.lib?.id ?? "", fileId(face));
-  return `${waits ? `data-font="${esc(fileId(face))}" ` : ""}style="font-family:${waits ? "sans-serif" : cssFont(face)}"`;
+  return `data-pf="${esc(fileId(face))}" ${waits ? `data-font="${esc(fileId(face))}" ` : ""}style="font-family:${waits ? "sans-serif" : cssFont(face)}"`;
 }
 
 function currentPill(fam: Family): string {
@@ -3380,7 +3442,7 @@ function renderDetail() {
     typing.focus();
   }
 
-  const needsDetails = state.tab === "glyphs" || state.tab === "features" || state.tab === "axes" || state.tab === "info";
+  const needsDetails = ["specimen", "styles", "glyphs", "features", "axes", "info"].includes(state.tab);
   if (!face.available) return;
   if (needsDetails && !state.details.has(face.id)) loadDetails(face);
   if (state.tab === "languages" && !state.languages.has(face.id)) loadLanguages(face);
@@ -3412,16 +3474,26 @@ function emptyNote(glyph: string, title: string, text: string) {
   return `<div class="empty small-empty"><div class="empty-glyph">${glyph}</div><h2>${title}</h2><p>${text}</p></div>`;
 }
 
+/** A text with the characters a face cannot draw marked, from the characters read in its file. */
+function markCovered(raw: string, details?: FaceDetails): string {
+  if (!details || details.charactersTruncated) return esc(raw);
+  const covered = new Set(details.characters);
+  const title = esc(t("This style has no glyph for this character"));
+  return [...raw].map((c) => (/[\s\p{Cc}\p{Cf}]/u.test(c) || covered.has(c.codePointAt(0)!) ? esc(c) : `<span class="missing" title="${title}">${esc(c)}</span>`)).join("");
+}
+
 function renderTab(fam: Family, face: Face): string {
-  const text = esc(state.previewText || fam.name);
+  const raw = state.previewText || fam.name;
+  const text = esc(raw);
   const details = state.details.get(face.id);
+  const marked = markCovered(raw, details);
   const font = cssFont(face);
 
   switch (state.tab) {
     case "specimen": {
       const [p1, p2, p3] = specimen().paragraphs.map(esc);
       return `<div class="specimen" style="font-family:${font}">
-        <div class="sp-title">${esc(state.previewText || specimen().title)}</div>
+        <div class="sp-title">${state.previewText ? marked : esc(specimen().title)}</div>
         <div class="sp-alpha">${esc(specimen().alphabet)}</div>
         <div class="sp-label">24 pt</div><p class="sp-24">${p1}</p>
         <div class="sp-label">16 pt</div><p class="sp-16">${p2}</p>
@@ -3450,14 +3522,14 @@ function renderTab(fam: Family, face: Face): string {
             .map(
               (f) => `<div class="style-row${f.id === face.id ? " selected" : ""}" data-face="${esc(f.id)}">
                 <div class="muted small">${esc(f.style)} · ${f.weight}${f.italic ? ` · ${t("italic")}` : ""}</div>
-                <div class="style-preview" style="font-family:${cssFont(f)};font-size:${state.previewSize}px">${text}</div>
+                <div class="style-preview" style="font-family:${cssFont(f)};font-size:${state.previewSize}px">${f.id === face.id ? marked : text}</div>
               </div>`,
             )
             .join("")}
         </div>
         <h3>${t("Waterfall · {style}", { style: face.style })}</h3>
         <div class="waterfall" style="font-family:${font}">
-          ${sizes.map((s) => `<div><span class="muted mono small">${s}</span><span style="font-size:${s}px">${text}</span></div>`).join("")}
+          ${sizes.map((s) => `<div><span class="muted mono small">${s}</span><span style="font-size:${s}px">${marked}</span></div>`).join("")}
         </div>`;
     }
 
@@ -4268,7 +4340,11 @@ function wire() {
     const fam = familyByKey(row.dataset.family!);
     if (!fam || !row.isConnected) return;
     const preview = row.querySelector<HTMLElement>(".preview, .t-preview");
-    if (preview) preview.style.fontFamily = cssFont(cardFace(fam));
+    if (preview) {
+      preview.style.fontFamily = cssFont(cardFace(fam));
+      delete preview.dataset.hover;
+      preview.innerHTML = markMissing(preview.textContent ?? "", cardFace(fam));
+    }
     const meta = row.querySelector<HTMLElement>(".card-meta");
     if (meta) meta.textContent = `· ${tn(fam.faces.length, "{n} style", "{n} styles")}`;
   };
@@ -4296,6 +4372,8 @@ function wire() {
       if (at === cycle.at) return;
       cycle.at = at;
       preview.style.fontFamily = cssFont(cycle.faces[at]);
+      preview.dataset.hover = "1";
+      preview.innerHTML = markMissing(preview.textContent ?? "", cycle.faces[at]);
       const meta = cycle.row.querySelector<HTMLElement>(".card-meta");
       if (meta) meta.textContent = `· ${cycle.faces[at].style}`;
     },
