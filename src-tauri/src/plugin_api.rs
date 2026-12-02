@@ -284,6 +284,54 @@ fn body_limit(url: &str) -> u64 {
     }
 }
 
+/// Tells the main window what a request changed.
+pub fn emit(app: &AppHandle, event: Event) {
+    match event {
+        Event::Document(change) => {
+            let _ = app.emit("document-fonts", change);
+        }
+        Event::Bridge(outcome) => {
+            // A selection sent from the plugin's panel is looked at in Typeshelf.
+            if outcome.id.is_none() {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                }
+            }
+            let _ = app.emit("bridge-result", outcome);
+        }
+    }
+}
+
+/// The PostScript names of fonts an application lists by the name of its menu (a family, or a
+/// full name): the ones Typeshelf knows are turned into their regular face, the others stay.
+pub fn resolve_listed(state: &AppState, listed: &[String]) -> Vec<String> {
+    let faces = library_faces(state);
+    let mut seen = BTreeSet::new();
+    listed.iter().map(|name| resolve_listed_one(&faces, name)).filter(|n| seen.insert(n.clone())).collect()
+}
+
+fn resolve_listed_one(faces: &[Face], name: &str) -> String {
+    if faces.iter().any(|f| f.ps_name.eq_ignore_ascii_case(name)) {
+        return name.to_string();
+    }
+    let same = |a: &str| a.eq_ignore_ascii_case(name);
+    if let Some(face) = faces.iter().find(|f| same(&f.full_name)) {
+        return face.ps_name.clone();
+    }
+    // A family: its regular face, or the one nearest to regular.
+    faces
+        .iter()
+        .filter(|f| same(&f.family))
+        .min_by_key(|f| (f.italic, (i32::from(f.weight) - 400).abs()))
+        .map_or_else(|| name.to_string(), |f| f.ps_name.clone())
+}
+
+/// What the font menu of an application calls the font: its full name.
+pub fn menu_name(state: &AppState, ps_name: &str) -> Option<String> {
+    library_faces(state).into_iter().find(|f| f.ps_name == ps_name).map(|f| f.full_name).filter(|n| !n.is_empty())
+}
+
 fn serve(app: &AppHandle, server: tiny_http::Server) {
     for mut request in server.incoming_requests() {
         let header = |name: &'static str| request.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_string());
@@ -311,21 +359,8 @@ fn serve(app: &AppHandle, server: tiny_http::Server) {
                 },
             )
         };
-        match event {
-            Some(Event::Document(change)) => {
-                let _ = app.emit("document-fonts", change);
-            }
-            Some(Event::Bridge(outcome)) => {
-                // A selection sent from the plugin's panel is looked at in Typeshelf.
-                if outcome.id.is_none() {
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.unminimize();
-                        let _ = window.set_focus();
-                    }
-                }
-                let _ = app.emit("bridge-result", outcome);
-            }
-            None => {}
+        if let Some(event) = event {
+            emit(app, event);
         }
         let content_type = tiny_http::Header::from_bytes("Content-Type", "application/json; charset=utf-8").unwrap();
         let mut response = tiny_http::Response::from_string(if code == 204 { String::new() } else { value.to_string() })
@@ -599,7 +634,23 @@ fn record_activated(state: &AppState, results: &[FontResult], kind: Use, app: &s
 }
 
 /// The applications with a plugin, as the system names them: a font dropped on one of them is for its plugin.
-const DESIGN_APPS: [&str; 8] = ["Photoshop", "Illustrator", "After Effects", "Premiere Pro", "InDesign", "InCopy", "Sketch", "Figma"];
+const DESIGN_APPS: [&str; 15] = [
+    "Photoshop",
+    "Illustrator",
+    "After Effects",
+    "Premiere Pro",
+    "InDesign",
+    "InCopy",
+    "Sketch",
+    "Figma",
+    "Pages",
+    "Keynote",
+    "Numbers",
+    "Pixelmator Pro",
+    "Word",
+    "PowerPoint",
+    "Excel",
+];
 
 /// `squash`, with the program of After Effects ("AfterFX") under its application's name.
 fn app_key(name: &str) -> String {
@@ -621,6 +672,9 @@ pub fn drop_font(state: &AppState, owner: &str, ps_name: &str) -> Result<Option<
         return apply_font(state, &client, ps_name).map(|id| Some((client, id)));
     }
     match DESIGN_APPS.iter().find(|name| app_key(owner).contains(&app_key(name))) {
+        Some(name) if crate::hosts::HOSTS.iter().any(|h| h.name == *name) => {
+            Err(format!("Turn on {name} in the Typeshelf settings, and open a document, to apply fonts to it"))
+        }
         Some(name) => Err(format!("Open the Typeshelf panel in {name} to apply fonts to it")),
         None => Ok(None),
     }
@@ -1395,6 +1449,28 @@ mod tests {
         };
         let id = outcome.selection.unwrap().backdrop.unwrap().id;
         assert_eq!(bridge::global().backdrop(id), Some((b"\x89PNG\r\n\x1a\n".to_vec(), "image/png")));
+    }
+
+    #[test]
+    fn menu_names_are_resolved_to_postscript_names() {
+        let at = |ps: &str, family: &str, full: &str, weight: u16, italic: bool| Face {
+            family: family.into(),
+            full_name: full.into(),
+            weight,
+            italic,
+            ..face(Path::new("/f.ttf"), ps, "1.0")
+        };
+        let faces = vec![
+            at("Georgia-Italic", "Georgia", "Georgia Italic", 400, true),
+            at("Georgia-Bold", "Georgia", "Georgia Bold", 700, false),
+            at("Georgia", "Georgia", "Georgia", 400, false),
+        ];
+        assert_eq!(resolve_listed_one(&faces, "Georgia"), "Georgia");
+        assert_eq!(resolve_listed_one(&faces, "georgia bold"), "Georgia-Bold");
+        assert_eq!(resolve_listed_one(&faces, "Georgia-Italic"), "Georgia-Italic");
+        assert_eq!(resolve_listed_one(&faces, "Unknown Sans"), "Unknown Sans");
+        let family_only = &faces[..2];
+        assert_eq!(resolve_listed_one(family_only, "GEORGIA"), "Georgia-Bold");
     }
 
     fn face(path: &Path, ps_name: &str, version: &str) -> Face {

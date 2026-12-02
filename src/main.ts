@@ -4,7 +4,7 @@ import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { COMPARE_COLORS, COMPARE_MAX, compareSvgs, metricsTable, type Compared, type CompareMode } from "./compare";
-import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type IconGlyph, type FaceDetails, type Instance, type GoogleCatalog, type GoogleFamily, type GoogleInstalled, type DuplicateCopy, type DuplicateGroup, type Collection, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type FontUsage, type DocumentReport, type PluginApiStatus, type PluginInstallState, type Scope, type UpdateInfo, type SmartSet, type Tag } from "./api";
+import { api, backdropURL, type BridgeResult, type ConnectedApp, type DesignSelection, type Face, type FaceVersion, type IconGlyph, type FaceDetails, type Instance, type GoogleCatalog, type GoogleFamily, type GoogleInstalled, type DuplicateCopy, type DuplicateGroup, type Collection, type Insights, type Library, type LibraryInfo, type DocumentChange, type DocumentFont, type FontUsage, type DocumentReport, type HostState, type PluginApiStatus, type PluginInstallState, type Scope, type UpdateInfo, type SmartSet, type Tag } from "./api";
 import {
   categoryLabel,
   classOf,
@@ -411,6 +411,18 @@ const settings = {
   },
   set pluginsAsk(v: boolean) {
     store("pluginsAsk", String(v));
+  },
+  /** Applications Typeshelf scripts itself (macOS), by name. */
+  get scriptedHosts(): string[] {
+    try {
+      const v = JSON.parse(stored("scriptedHosts", "[]"));
+      return Array.isArray(v) ? v.filter((n): n is string => typeof n === "string") : [];
+    } catch {
+      return [];
+    }
+  },
+  set scriptedHosts(v: string[]) {
+    store("scriptedHosts", JSON.stringify(v));
   },
   get fontFormat(): "any" | "otf" | "ttf" {
     const v = stored("fontFormat", "any");
@@ -1048,6 +1060,29 @@ function configureFonts() {
   api.fontPreferences(settings.fontFormat, settings.blockWebFonts).catch(() => {});
 }
 
+/** The scripted applications (Pages, Word…): the ones turned on are handed to the backend. */
+async function configureHosts() {
+  const block = document.querySelector<HTMLElement>("#host-block");
+  const list = document.querySelector<HTMLElement>("#host-list");
+  if (!block || !list) return;
+  let hosts: HostState[] = [];
+  try {
+    hosts = await api.hostsConfig(settings.scriptedHosts);
+  } catch {
+    /* not available here */
+  }
+  block.hidden = !hosts.length;
+  list.innerHTML = hosts
+    .map(
+      (h) => `<label class="plugin-item check">
+        ${pluginBadge(h.name.toLowerCase().replace(/ /g, "-"))}
+        <span class="plugin-text"><strong>${esc(h.name)}</strong>${h.running ? `<span class="hint">${esc(t("Running"))}</span>` : ""}</span>
+        <input type="checkbox" data-host="${esc(h.name)}" ${h.enabled ? "checked" : ""} />
+      </label>`,
+    )
+    .join("");
+}
+
 async function configurePlugins() {
   try {
     showPluginStatus(await api.pluginApiConfig(settings.plugins, settings.pluginsGoogle, settings.pluginsFamily, settings.pluginsAsk));
@@ -1070,6 +1105,13 @@ const pluginMenus: Record<string, string> = {
 function pluginBadge(id: string): string {
   const mono: Record<string, [string, string, string]> = {
     photoshop: ["Ps", "#001e36", "#31a8ff"],
+    pages: ["Pg", "#3a2300", "#ff9f0a"],
+    keynote: ["Kn", "#001a3a", "#0a84ff"],
+    numbers: ["Nu", "#00260f", "#30d158"],
+    "pixelmator-pro": ["Px", "#2a0030", "#ff5ac8"],
+    word: ["W", "#0b2a5b", "#6ea8ff"],
+    powerpoint: ["P", "#4a1608", "#ff7a4d"],
+    excel: ["X", "#06331c", "#3ddc84"],
     illustrator: ["Ai", "#330000", "#ff9a00"],
     "after-effects": ["Ae", "#00005b", "#9999ff"],
     indesign: ["Id", "#49021f", "#ff3366"],
@@ -5215,6 +5257,7 @@ function wire() {
     $<HTMLInputElement>("#setting-plugins-ask").disabled = !settings.plugins;
     api.pluginApiStatus().then(showPluginStatus, () => showPluginStatus(null));
     renderPluginList();
+    configureHosts();
     pluginMessage("");
     syncGoogleStatus();
     settingsDialog
@@ -5311,6 +5354,14 @@ function wire() {
   $<HTMLInputElement>("#setting-plugins-family").addEventListener("change", (e) => {
     settings.pluginsFamily = (e.target as HTMLInputElement).checked;
     configurePlugins();
+  });
+  $("#host-list").addEventListener("change", (e) => {
+    const box = e.target as HTMLInputElement;
+    const name = box.dataset.host;
+    if (!name) return;
+    const others = settings.scriptedHosts.filter((n) => n !== name);
+    settings.scriptedHosts = box.checked ? [...others, name] : others;
+    configureHosts();
   });
   $<HTMLInputElement>("#setting-plugins-ask").addEventListener("change", (e) => {
     settings.pluginsAsk = (e.target as HTMLInputElement).checked;
@@ -5424,6 +5475,7 @@ async function start() {
   loadSystemFonts();
   configureFonts();
   configurePlugins();
+  configureHosts();
   // Not right at the start: the library and the plugins come first.
   window.setTimeout(maybeCheckForUpdate, 10_000);
   // Plugins come and go with their application: the button follows.
