@@ -5398,7 +5398,7 @@ async function importDialog(directory = false) {
     multiple: true,
     directory,
     title: directory ? t("Import a folder of fonts") : t("Import fonts"),
-    filters: directory ? undefined : [{ name: t("Fonts"), extensions: ["ttf", "otf", "ttc", "otc", "dfont", "suit"] }],
+    filters: directory ? undefined : [{ name: t("Fonts"), extensions: ["ttf", "otf", "ttc", "otc", "dfont", "suit", "pfb", "pfa"] }],
   });
   const paths = picked === null ? [] : Array.isArray(picked) ? picked : [picked];
   importPaths(paths);

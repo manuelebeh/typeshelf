@@ -15,10 +15,17 @@ pub fn is_font_file(path: &Path) -> bool {
 }
 
 /// Other font formats, which Typeshelf does not read: an import counts them and leaves them alone.
-const UNSUPPORTED_EXTENSIONS: &[&str] = &["woff", "woff2", "eot", "pfb", "pfa", "pfm", "afm", "fon", "fnt", "bdf", "pcf"];
+const UNSUPPORTED_EXTENSIONS: &[&str] = &["woff", "woff2", "eot", "fon", "fnt", "bdf", "pcf"];
 
 fn is_unsupported_font(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| UNSUPPORTED_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Whether a file is one the import turns into a plain font file: a classic Mac font or a Type 1.
+fn is_classic(path: &Path) -> bool {
+    crate::resfork::has_classic_extension(path)
+        || crate::type1::has_type1_extension(path)
+        || (path.extension().is_none() && (crate::resfork::is_extensionless_suitcase(path) || crate::type1::is_extensionless_lwfn(path)))
 }
 
 #[derive(PartialEq)]
@@ -56,7 +63,7 @@ pub fn find_files(paths: &[PathBuf], track_folders: bool) -> Found {
                     Kind::Font
                 } else if is_unsupported_font(entry.path()) {
                     Kind::Unsupported
-                } else if crate::resfork::has_classic_extension(entry.path()) || crate::resfork::is_extensionless_suitcase(entry.path()) {
+                } else if is_classic(entry.path()) {
                     Kind::Classic
                 } else {
                     continue;
@@ -77,7 +84,7 @@ pub fn find_files(paths: &[PathBuf], track_folders: bool) -> Found {
             found.fonts.push(path.clone());
         } else if is_unsupported_font(path) {
             found.unsupported.push(path.clone());
-        } else if crate::resfork::has_classic_extension(path) || crate::resfork::is_extensionless_suitcase(path) {
+        } else if is_classic(path) {
             found.classic.push(path.clone());
         }
     }
