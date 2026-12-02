@@ -457,7 +457,7 @@ pub fn icon_glyphs(path: &Path, index: u32) -> Result<Vec<IconGlyph>, String> {
     let mut character: HashMap<u16, u32> = HashMap::new();
     let mut glyph_of: HashMap<u32, u16> = HashMap::new();
     if let Some(cmap) = face.tables().cmap {
-        for sub in cmap.subtables.into_iter().filter(|s| s.is_unicode()) {
+        for sub in cmap.subtables.into_iter().filter(|s| s.is_unicode() || (s.platform_id == PlatformId::Windows && s.encoding_id == 0)) {
             sub.codepoints(|cp| {
                 if let Some(g) = sub.glyph_index(cp) {
                     glyph_of.entry(cp).or_insert(g.0);
@@ -479,6 +479,10 @@ pub fn icon_glyphs(path: &Path, index: u32) -> Result<Vec<IconGlyph>, String> {
                     let first = ttf_parser::GlyphId(first);
                     let Some(set) = ligature.coverage.get(first).and_then(|i| ligature.ligature_sets.get(i)) else { continue };
                     for lig in set {
+                        // A substitution of one glyph by another is not a ligature.
+                        if lig.components.is_empty() {
+                            continue;
+                        }
                         let text: Option<String> = std::iter::once(first).chain(lig.components).map(spell).collect();
                         if let Some(text) = text {
                             parts.insert(first.0);
