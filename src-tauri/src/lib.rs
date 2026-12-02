@@ -491,24 +491,32 @@ fn activate_files(state: &AppState, os: &activation::Activator, paths: Vec<Strin
             .flat_map(Face::paths)
             .filter(|other| !paths.contains(*other) && !fonts::is_system_path(Path::new(other)))
             .collect();
-        let mut turned_off = Vec::new();
+        let mut turned_off: Vec<(String, Scope)> = Vec::new();
         let mut outcome = Ok(());
         for other in others {
-            let previous = machine(state).scope_of(other)?;
-            if previous == Scope::None || !plugin_api::names_in(other, &library).is_subset(&names) {
-                continue;
+            // The file, and the styles of it that are on by themselves (collections).
+            let mut candidates = vec![other.clone()];
+            candidates.extend(machine(state).extracted_of(other)?.into_iter().map(|(file, _)| file));
+            for file in candidates {
+                let previous = machine(state).scope_of(&file)?;
+                if previous == Scope::None || !plugin_api::names_in(&file, &library).is_subset(&names) {
+                    continue;
+                }
+                outcome = plugin_api::activate_path(state, os, &file, Scope::None);
+                if outcome.is_err() {
+                    break;
+                }
+                turned_off.push((file, previous));
             }
-            outcome = plugin_api::activate_path(state, os, other, Scope::None);
             if outcome.is_err() {
                 break;
             }
-            turned_off.push((other, previous));
         }
         outcome = outcome.and_then(|()| plugin_api::activate_path(state, os, path, scope));
         if let Err(e) = outcome {
             errors.push(e);
             for (other, previous) in turned_off {
-                let _ = plugin_api::activate_path(state, os, other, previous);
+                let _ = plugin_api::activate_path(state, os, &other, previous);
             }
         }
     }

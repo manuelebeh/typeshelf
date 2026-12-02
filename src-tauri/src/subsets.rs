@@ -260,4 +260,72 @@ pub(crate) mod tests {
         assert_eq!(plan.get(&0), Some(&path));
         let _ = fs::remove_dir_all(root);
     }
+
+    /// Joins whole fonts into a collection.
+    fn join(fonts: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = b"ttcf".to_vec();
+        out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        out.extend_from_slice(&(fonts.len() as u32).to_be_bytes());
+        let mut next = 12 + 4 * fonts.len();
+        for font in fonts {
+            out.extend_from_slice(&(next as u32).to_be_bytes());
+            next += font.len().next_multiple_of(4);
+        }
+        for font in fonts {
+            let base = out.len() as u32;
+            let mut copy = font.clone();
+            let tables = u16::from_be_bytes([copy[4], copy[5]]) as usize;
+            for i in 0..tables {
+                let at = 12 + 16 * i + 8;
+                let offset = u32::from_be_bytes(copy[at..at + 4].try_into().unwrap()) + base;
+                copy[at..at + 4].copy_from_slice(&offset.to_be_bytes());
+            }
+            out.extend_from_slice(&copy);
+            out.resize(out.len().next_multiple_of(4), 0);
+        }
+        out
+    }
+
+    /// Builds a collection of two fonts the machine does not have, extracts one and turns it on
+    /// with the real OS, then off. CI runs it with the other real activation test.
+    #[test]
+    #[ignore = "downloads from Google Fonts and changes the fonts of this session"]
+    fn activates_a_font_for_real_from_a_collection() {
+        let root = std::env::temp_dir().join(format!("typeshelf-subsets-{}", uuid::Uuid::new_v4()));
+        let state = AppState::for_tests(&root);
+        let catalog = crate::google::catalog(&root.join("cache.json"), true, 0).unwrap();
+        let family = catalog.families.iter().find(|f| f.family == "Lora").expect("Lora in the catalog");
+        let files = crate::google::download(family, &root.join("fonts")).unwrap();
+        let fonts: Vec<Vec<u8>> = files.iter().take(2).map(|f| fs::read(f).unwrap()).collect();
+        assert_eq!(fonts.len(), 2);
+        let ps_names: Vec<String> = files.iter().take(2).map(|f| fonts::scan(f, 0).unwrap().remove(0).ps_name).collect();
+        let file = root.join("Lora.ttc");
+        fs::write(&file, join(&fonts)).unwrap();
+        let path = file.to_string_lossy().into_owned();
+        assert_eq!(fonts::collection_faces(&file).unwrap().iter().map(|(_, n)| n.clone()).collect::<Vec<_>>(), ps_names);
+
+        let seen = |name: &str, expected: bool| {
+            let start = std::time::Instant::now();
+            while start.elapsed() < std::time::Duration::from_secs(30) {
+                if crate::activation::font_available(name) == Some(expected) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            false
+        };
+        assert_eq!(crate::activation::font_available(&ps_names[0]), Some(false), "{} must not be installed already", ps_names[0]);
+        let os = Activator::SYSTEM;
+        for scope in [Scope::Temporary, Scope::Persistent] {
+            assert!(activate_faces(&state, &os, faces(&path, &[0]), scope).unwrap().is_empty());
+            crate::activation::finish_batch();
+            assert!(seen(&ps_names[0], true), "{} active ({scope:?})", ps_names[0]);
+            assert_eq!(crate::activation::font_available(&ps_names[1]), Some(false), "the other style stays off");
+            assert!(activate_faces(&state, &os, faces(&path, &[0]), Scope::None).unwrap().is_empty());
+            crate::activation::finish_batch();
+            assert!(seen(&ps_names[0], false), "{} inactive again ({scope:?})", ps_names[0]);
+        }
+        crate::activation::clean_temporary_leftovers();
+        let _ = fs::remove_dir_all(root);
+    }
 }
