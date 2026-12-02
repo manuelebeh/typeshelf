@@ -593,6 +593,7 @@ Object.assign(commands, {
     report.updatedAt = Date.now() / 1000;
   },
   bridge_apply: () => answer("apply"),
+  bridge_drop: () => null,
   bridge_request_selection: () => answer("selection"),
 });
 

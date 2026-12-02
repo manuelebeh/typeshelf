@@ -437,6 +437,8 @@ export const api = {
     invoke<void>("document_activate", { client, document, names, google }),
   bridgeApps: () => invoke<ConnectedApp[]>("bridge_apps"),
   bridgeApply: (client: string, psName: string) => invoke<number>("bridge_apply", { client, psName }),
+  /** A font let go outside the window: the application under the pointer gets it, when it has a plugin. `null` elsewhere. */
+  bridgeDrop: (psName: string) => invoke<{ client: string; id: number } | null>("bridge_drop", { psName }),
   bridgeRequestSelection: (client: string) => invoke<number>("bridge_request_selection", { client }),
   languageSupport: (id: string, samples: string[]) => invoke<boolean[]>("language_support", { id, samples }),
   updateCheck: () => invoke<UpdateInfo | null>("update_check"),
