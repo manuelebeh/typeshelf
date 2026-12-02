@@ -178,7 +178,7 @@ mod tests {
         let found = find(&home);
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!((found[0].id.as_str(), found[0].name.as_str(), found[0].fonts), ("rightfont", "RightFont: Icon Fonts", 2));
-        assert!(found[0].path.ends_with("Icon Fonts.rightfontlibrary/fonts"));
+        assert!(Path::new(&found[0].path).ends_with(Path::new("Icon Fonts.rightfontlibrary").join("fonts")));
         let _ = std::fs::remove_dir_all(&home);
     }
 
