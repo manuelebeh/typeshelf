@@ -1,4 +1,4 @@
-import { locale, N_, t } from "./i18n";
+import { locale, N_, t, type Locale } from "./i18n";
 
 /** Sample texts used by the specimen and language views. */
 
@@ -50,9 +50,28 @@ export const LANGUAGES: Language[] = [
   { name: N_("Chinese"), sample: "天地玄黄，宇宙洪荒。日月盈昃，辰宿列张。" },
 ];
 
+/** The language of the sample text for each language of the interface (English otherwise). */
+const PANGRAM_LANGUAGE: Partial<Record<Locale, string>> = {
+  fr: "French",
+  de: "German",
+  "es-ES": "Spanish",
+  "es-419": "Spanish",
+  it: "Italian",
+  nl: "Dutch",
+  pl: "Polish",
+  "pt-BR": "Portuguese",
+  tr: "Turkish",
+  ru: "Russian",
+  uk: "Ukrainian",
+  ja: "Japanese",
+  ko: "Korean",
+  "zh-Hans": "Chinese",
+  "zh-Hant": "Chinese",
+};
+
 /** Texts the preview field can be filled with. The first one empties it: each font then shows its own name. */
 export const previewTexts = (): { label: string; text: string }[] => {
-  const language = LANGUAGES.find((l) => l.name === (locale() === "fr" ? "French" : "English"))!;
+  const language = LANGUAGES.find((l) => l.name === (PANGRAM_LANGUAGE[locale()] ?? "English"))!;
   return [
     { label: t("Font name"), text: "" },
     { label: t("Pangram"), text: language.sample },

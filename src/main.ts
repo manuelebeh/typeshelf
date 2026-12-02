@@ -57,7 +57,7 @@ import { ALL_COLUMNS, COLUMNS, DEFAULT_COLUMNS, gridTemplate, moveColumn, parseC
 import { closestFace, oneLine, designCSS, designLines, frameMode, frameModes, MAX_LINES, type FrameMode } from "./design";
 import { hydrateIcons, icon } from "./icons";
 import { codeOf, copyForms, iconMatches, labelOf, looksLikeIcons } from "./symbols";
-import { dateLocale, N_, setLanguage, t, tn, translateStatic, type Language } from "./i18n";
+import { dateLocale, LOCALES, N_, setLanguage, t, tn, translateStatic, type Language } from "./i18n";
 import { timed } from "./perf";
 import { isDeclared, loadWaiting, previewFamily } from "./previewfonts";
 import { VirtualList } from "./virtual";
@@ -342,7 +342,7 @@ const settings = {
   },
   get language(): Language {
     const v = stored("language", "auto");
-    return v === "en" || v === "fr" ? v : "auto";
+    return LOCALES.some((l) => l.code === v) ? (v as Language) : "auto";
   },
   set language(v: Language) {
     store("language", v);
@@ -493,8 +493,8 @@ const settings = {
 const applyTheme = () => (document.documentElement.dataset.theme = settings.theme);
 
 /** Sets the language of the interface and redraws what is already on screen. */
-function applyLanguage() {
-  setLanguage(settings.language);
+async function applyLanguage() {
+  await setLanguage(settings.language);
   translateStatic();
   document.title = "Typeshelf";
 }
@@ -5282,9 +5282,12 @@ function wire() {
       if (designActive()) renderList();
     }
   });
-  $<HTMLSelectElement>("#setting-language").addEventListener("change", (e) => {
+  // Each language under its own name, whatever the language of the interface.
+  const languageSelect = $<HTMLSelectElement>("#setting-language");
+  for (const { code, name, ready } of LOCALES) if (ready || code === settings.language) languageSelect.append(new Option(name, code));
+  $<HTMLSelectElement>("#setting-language").addEventListener("change", async (e) => {
     settings.language = (e.target as HTMLSelectElement).value as Language;
-    applyLanguage();
+    await applyLanguage();
     syncSettings();
     showSettingsTab(settingsDialog.querySelector<HTMLElement>("[data-settings-tab].on")?.dataset.settingsTab ?? "general");
     syncGoogleStatus();
@@ -5461,7 +5464,7 @@ async function start() {
   // `npm run dev` opened in a plain browser: use demo data instead of the Rust backend.
   if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) await import("./dev/mock");
   applyTheme();
-  applyLanguage();
+  await applyLanguage();
   state.previewText = settings.previewText;
   state.previewSize = settings.previewSize;
   $<HTMLInputElement>("#preview-text").value = state.previewText;

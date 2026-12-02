@@ -41,6 +41,30 @@ for (const m of html.matchAll(/<[^>]*\bdata-i18n-attr="([^"]+)"[^>]*>/g)) {
   }
 }
 
+// The other languages may be incomplete (a missing text shows English), but a text they do translate
+// must keep the same {placeholders} as the English one, and a plural form must belong to a known text.
+const holes = (text) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join(",");
+const CATEGORIES = new Set(["zero", "two", "few", "many"]);
+let broken = 0;
+const coverage = [];
+for (const file of readdirSync(join(root, "src/locales")).filter((f) => f.endsWith(".ts") && f !== "fr.ts")) {
+  const text = readFileSync(join(root, "src/locales", file), "utf8");
+  let count = 0;
+  for (const m of text.matchAll(/^\s*("(?:[^"\\]|\\.)*"):\s*("(?:[^"\\]|\\.)*")/gm)) {
+    const [key, value] = [JSON.parse(m[1]), JSON.parse(m[2])];
+    const [base, category] = key.split("|");
+    if (category !== undefined && !CATEGORIES.has(category)) continue;
+    count++;
+    if (holes(value) !== holes(base)) {
+      console.error(`${file}: placeholders differ for ${JSON.stringify(key)}`);
+      broken++;
+    }
+  }
+  coverage.push(`${file.replace(".ts", "")} ${count}`);
+}
+if (broken) process.exit(1);
+if (coverage.length) console.log(`other languages (texts translated): ${coverage.join(", ")}`);
+
 const missing = [...used].filter(([text]) => text && !known.has(text));
 if (missing.length) {
   for (const [text, where] of missing) console.error(`missing French entry: ${JSON.stringify(text)} (${where.replace(root, "")})`);
