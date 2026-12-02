@@ -333,6 +333,16 @@ const commands: Record<string, (a: any) => unknown> = {
       .map((g) => ({ ...g, conflict: g.copies.filter((c) => c.active).length > 1 }));
     return [];
   },
+  usage_recent: () => {
+    const now = Math.floor(Date.now() / 1000);
+    return faces.slice(0, 4).map((f, i) => ({
+      psName: f.psName,
+      family: f.family,
+      kind: (["activated", "applied", "auto", "activated"] as const)[i],
+      app: i === 1 ? "Photoshop" : i === 2 ? "Illustrator" : "",
+      at: now - (i + 1) * 3 * 3600,
+    }));
+  },
   plugin_api_status: () => ({ port: 47391, enabled: true, listening: true, error: null }),
   font_preferences: () => null,
   plugin_api_config: ({ enabled }: { enabled: boolean }) => ({ port: 47391, enabled, listening: true, error: null }),

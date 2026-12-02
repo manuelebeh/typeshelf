@@ -26,6 +26,10 @@
 
       <main class="list-pane">
         <header class="toolbar" data-tauri-drag-region>
+          <div class="tool-group" role="group" aria-label="History" data-i18n-attr="aria-label">
+            <button id="back-button" class="tool" type="button" data-icon="back" title="Back" aria-label="Back" data-i18n-attr="title,aria-label" disabled></button>
+            <button id="forward-button" class="tool" type="button" data-icon="chevron" title="Forward" aria-label="Forward" data-i18n-attr="title,aria-label" disabled></button>
+          </div>
           <div class="size-control" title="Preview size" data-i18n-attr="title">
             <span class="aa">Aa</span>
             <input id="preview-size" type="range" min="8" max="200" value="28" aria-label="Preview size" data-i18n-attr="aria-label" />
