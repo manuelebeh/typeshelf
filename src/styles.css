@@ -833,10 +833,10 @@ button.link:hover { background: transparent; text-decoration: underline; }
 /* ------------------------------------------------ table view */
 
 .family-list.rows { display: block; padding: 4px 0 28px; }
-.table { min-width: 760px; }
+.table { min-width: var(--table-min, 760px); }
 .t-head, .t-row {
   display: grid;
-  grid-template-columns: 30px 14px minmax(180px, 1.5fr) minmax(170px, 1fr) 40px 150px 110px 48px;
+  grid-template-columns: var(--cols, 30px 14px minmax(180px, 1.5fr) minmax(170px, 1fr) 40px 150px 110px 48px);
   align-items: center;
   gap: 0 10px;
   padding: 0 22px 0 12px;
@@ -867,6 +867,10 @@ button.link:hover { background: transparent; text-decoration: underline; }
 .t-name { display: flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .t-row > span.muted { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
 .t-center { display: flex; justify-content: center; }
+.t-col { cursor: grab; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t-head .t-columns { padding: 2px 4px; border-radius: 6px; line-height: 0; }
+.t-head .t-columns:hover { background: var(--hover); }
+.t-row > span.t-cell { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
 .chevron { border: none; background: transparent; padding: 2px; border-radius: 5px; color: var(--muted); display: grid; place-items: center; }
 .chevron .ico { transition: transform 0.15s; }
 .chevron.open .ico { transform: rotate(90deg); }
