@@ -789,4 +789,8 @@ export const fr: Record<string, string> = {
   "Ligature word": "Mot de ligature",
   "Character": "Caractère",
   "Copied": "Copié",
+  "{n} Type 1 font will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert it?": "{n} police Type 1 sera convertie en OpenType pour être importée. La conversion garde les contours et les noms, mais perd le hinting : le texte peut sembler moins net à l'écran. La convertir ?",
+  "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?": "{n} polices Type 1 seront converties en OpenType pour être importées. La conversion garde les contours et les noms, mais perd le hinting : le texte peut sembler moins net à l'écran. Les convertir ?",
+  "Convert": "Convertir",
+  "Skip them": "Les ignorer",
 };

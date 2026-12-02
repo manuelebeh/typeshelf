@@ -743,4 +743,8 @@ export const ko: Record<string, string> = {
   "Ligature word": "합자 단어",
   "Character": "문자",
   "Copied": "복사됨",
+  "{n} Type 1 font will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert it?": "Type 1 폰트 {n}개를 가져오기 위해 OpenType으로 변환합니다. 변환해도 윤곽선과 이름은 유지되지만 힌팅이 사라져 화면의 글자가 덜 선명해 보일 수 있습니다. 변환할까요?",
+  "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?": "Type 1 폰트 {n}개를 가져오기 위해 OpenType으로 변환합니다. 변환해도 윤곽선과 이름은 유지되지만 힌팅이 사라져 화면의 글자가 덜 선명해 보일 수 있습니다. 변환할까요?",
+  "Convert": "변환",
+  "Skip them": "건너뛰기",
 };

@@ -18,6 +18,11 @@ pub fn is_extensionless_lwfn(path: &Path) -> bool {
     path.extension().is_none() && !crate::resfork::post_segments(path).is_empty()
 }
 
+/// Whether a file is a Type 1 font, whatever the way it is stored.
+pub fn is_type1_file(path: &Path) -> bool {
+    has_type1_extension(path) || is_extensionless_lwfn(path)
+}
+
 fn le32(data: &[u8], at: usize) -> Option<usize> {
     Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?) as usize)
 }

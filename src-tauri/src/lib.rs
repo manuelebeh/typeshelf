@@ -254,13 +254,37 @@ fn mark_available(faces: &mut [Face]) {
 }
 
 #[tauri::command]
-async fn import_paths(app: AppHandle, paths: Vec<String>, copy: bool, collections: Option<bool>) -> CmdResult<ImportSummary> {
+async fn import_paths(
+    app: AppHandle,
+    paths: Vec<String>,
+    copy: bool,
+    collections: Option<bool>,
+    convert_type1: Option<bool>,
+) -> CmdResult<ImportSummary> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        import_with(&state, paths, copy, formats::preferred(), collections.unwrap_or(false))
+        import_converting(&state, paths, copy, formats::preferred(), collections.unwrap_or(false), convert_type1.unwrap_or(true))
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// What an import would convert, so that the user can be asked first.
+#[derive(serde::Serialize)]
+struct ImportPreview {
+    /// Type 1 fonts, which the conversion to OpenType leaves without their hints.
+    type1: usize,
+}
+
+#[tauri::command]
+async fn import_preview(paths: Vec<String>) -> CmdResult<ImportPreview> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let inputs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        let found = fonts::find_files(&inputs, false);
+        ImportPreview { type1: found.classic.iter().filter(|f| type1::is_type1_file(f)).count() }
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 fn import_blocking(state: &AppState, paths: Vec<String>, copy: bool) -> CmdResult<ImportSummary> {
@@ -278,6 +302,18 @@ fn import_with(
     copy: bool,
     preference: formats::Preference,
     folders: bool,
+) -> CmdResult<ImportSummary> {
+    import_converting(state, paths, copy, preference, folders, true)
+}
+
+/// With `convert_type1` off, Type 1 fonts are left out instead of being converted to OpenType.
+fn import_converting(
+    state: &AppState,
+    paths: Vec<String>,
+    copy: bool,
+    preference: formats::Preference,
+    folders: bool,
+    convert_type1: bool,
 ) -> CmdResult<ImportSummary> {
     let library = current(state);
     let mut known = {
@@ -304,6 +340,9 @@ fn import_with(
     let mut files = found.fonts;
     // Classic Mac files become plain font files, which are what the library then keeps.
     for classic in &found.classic {
+        if !convert_type1 && type1::is_type1_file(classic) {
+            continue;
+        }
         let converted = state.data_dir.join("converted");
         let mut extracted = resfork::extract(classic, &converted);
         if extracted.is_empty() {
@@ -1557,6 +1596,7 @@ pub fn run() {
             insights,
             trash_copies,
             import_paths,
+            import_preview,
             remove_families,
             set_activation,
             set_faces_activation,
@@ -2040,6 +2080,23 @@ mod tests {
             "{:?}",
             faces.iter().map(|f| (&f.family, &f.path)).collect::<Vec<_>>()
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// Declining the conversion leaves Type 1 fonts out; the preview counts them first.
+    #[test]
+    fn type1_fonts_can_be_declined() {
+        let root = temp_root("type1-declined");
+        let state = AppState::for_tests(&root);
+        let folder = root.join("Old");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("Sans.pfb"), type1::tests::sample_pfb()).unwrap();
+        let paths = vec![folder.to_string_lossy().into_owned()];
+        let found = fonts::find_files(std::slice::from_ref(&folder), false);
+        assert_eq!(found.classic.iter().filter(|f| type1::is_type1_file(f)).count(), 1);
+        let summary = import_converting(&state, paths, false, formats::Preference::Any, false, false).unwrap();
+        assert_eq!((summary.imported, summary.unsupported.len(), summary.failures.len()), (0, 0, 0), "{summary:?}");
+        assert!(current(&state).lock().faces().unwrap().is_empty());
         let _ = fs::remove_dir_all(root);
     }
 

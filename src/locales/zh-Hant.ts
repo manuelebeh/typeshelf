@@ -743,4 +743,8 @@ export const zhHant: Record<string, string> = {
   "Ligature word": "連字詞",
   "Character": "字元",
   "Copied": "已複製",
+  "{n} Type 1 font will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert it?": "將把 {n} 個 Type 1 字體轉換為 OpenType 以便匯入。轉換會保留外框和名稱，但會遺失 hinting，因此文字在螢幕上可能顯得不夠清晰。要轉換嗎？",
+  "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?": "將把 {n} 個 Type 1 字體轉換為 OpenType 以便匯入。轉換會保留外框和名稱，但會遺失 hinting，因此文字在螢幕上可能顯得不夠清晰。要轉換嗎？",
+  "Convert": "轉換",
+  "Skip them": "略過",
 };

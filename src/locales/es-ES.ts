@@ -743,4 +743,8 @@ export const esES: Record<string, string> = {
   "Ligature word": "Palabra de la ligadura",
   "Character": "Carácter",
   "Copied": "Copiado",
+  "{n} Type 1 font will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert it?": "{n} fuente Type 1 se convertirá a OpenType para importarla. La conversión conserva los contornos y los nombres, pero pierde el hinting, por lo que el texto puede verse menos nítido en pantalla. ¿Convertirla?",
+  "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?": "{n} fuentes Type 1 se convertirán a OpenType para importarlas. La conversión conserva los contornos y los nombres, pero pierde el hinting, por lo que el texto puede verse menos nítido en pantalla. ¿Convertirlas?",
+  "Convert": "Convertir",
+  "Skip them": "Omitirlas",
 };

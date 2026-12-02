@@ -1657,8 +1657,21 @@ const setStarredAll = (families: Family[], starred: boolean) =>
 
 async function importPaths(paths: string[], folders = settings.folderCollections) {
   if (!paths.length || !canEdit()) return;
+  // Type 1 fonts are converted to OpenType, which drops their hints: the user is asked first.
+  const { type1 } = await api.importPreview(paths).catch(() => ({ type1: 0 }));
+  let convertType1 = true;
+  if (type1) {
+    convertType1 = await ask(
+      tn(
+        type1,
+        "{n} Type 1 font will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert it?",
+        "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?",
+      ),
+      { title: "Typeshelf", okLabel: t("Convert"), cancelLabel: t("Skip them") },
+    );
+  }
   toast(t("Importing…"), false, 60_000);
-  const summary = await run(api.importPaths(paths, settings.copyOnImport, folders));
+  const summary = await run(api.importPaths(paths, settings.copyOnImport, folders, convertType1));
   if (!summary) return;
   const parts: string[] = [];
   if (summary.imported || !summary.versions) parts.push(tn(summary.imported, "{n} style imported", "{n} styles imported"));
