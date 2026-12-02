@@ -15,10 +15,17 @@ pub fn is_font_file(path: &Path) -> bool {
 }
 
 /// Other font formats, which Typeshelf does not read: an import counts them and leaves them alone.
-const UNSUPPORTED_EXTENSIONS: &[&str] = &["woff", "woff2", "eot", "pfb", "pfa", "pfm", "afm", "dfont", "fon", "fnt", "suit", "bdf", "pcf"];
+const UNSUPPORTED_EXTENSIONS: &[&str] = &["woff", "woff2", "eot", "pfb", "pfa", "pfm", "afm", "fon", "fnt", "bdf", "pcf"];
 
 fn is_unsupported_font(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| UNSUPPORTED_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+#[derive(PartialEq)]
+enum Kind {
+    Font,
+    Classic,
+    Unsupported,
 }
 
 /// What a set of files and folders holds.
@@ -27,6 +34,8 @@ pub struct Found {
     pub fonts: Vec<PathBuf>,
     /// Fonts of a format Typeshelf does not read.
     pub unsupported: Vec<PathBuf>,
+    /// Classic Mac files (`.dfont`, suitcases): their fonts are cut out into font files by the import.
+    pub classic: Vec<PathBuf>,
     /// For each font found in a folder: the names of the folder and of the folders down to it.
     pub folders: HashMap<PathBuf, Vec<String>>,
 }
@@ -43,22 +52,33 @@ pub fn find_files(paths: &[PathBuf], track_folders: bool) -> Found {
                 if !entry.file_type().is_file() || hidden {
                     continue;
                 }
-                if is_font_file(entry.path()) {
-                    if track_folders {
-                        let inside = entry.path().parent().and_then(|dir| dir.strip_prefix(path).ok());
-                        let mut names = vec![top.clone().unwrap_or_else(|| "Fonts".into())];
-                        names.extend(inside.into_iter().flat_map(|p| p.components()).map(|c| c.as_os_str().to_string_lossy().into_owned()));
-                        found.folders.insert(entry.path().to_path_buf(), names);
-                    }
-                    found.fonts.push(entry.into_path());
+                let kind = if is_font_file(entry.path()) {
+                    Kind::Font
                 } else if is_unsupported_font(entry.path()) {
-                    found.unsupported.push(entry.into_path());
+                    Kind::Unsupported
+                } else if crate::resfork::has_classic_extension(entry.path()) || crate::resfork::is_extensionless_suitcase(entry.path()) {
+                    Kind::Classic
+                } else {
+                    continue;
+                };
+                if track_folders && kind != Kind::Unsupported {
+                    let inside = entry.path().parent().and_then(|dir| dir.strip_prefix(path).ok());
+                    let mut names = vec![top.clone().unwrap_or_else(|| "Fonts".into())];
+                    names.extend(inside.into_iter().flat_map(|p| p.components()).map(|c| c.as_os_str().to_string_lossy().into_owned()));
+                    found.folders.insert(entry.path().to_path_buf(), names);
+                }
+                match kind {
+                    Kind::Font => found.fonts.push(entry.into_path()),
+                    Kind::Classic => found.classic.push(entry.into_path()),
+                    Kind::Unsupported => found.unsupported.push(entry.into_path()),
                 }
             }
         } else if is_font_file(path) {
             found.fonts.push(path.clone());
         } else if is_unsupported_font(path) {
             found.unsupported.push(path.clone());
+        } else if crate::resfork::has_classic_extension(path) || crate::resfork::is_extensionless_suitcase(path) {
+            found.classic.push(path.clone());
         }
     }
     found
