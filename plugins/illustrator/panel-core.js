@@ -49,6 +49,7 @@
     "This document uses no fonts.": "Ce document n'utilise aucune police.",
     "Document": "Document",
     "Activating…": "Activation…",
+    "Typeshelf asks first: see its window.": "Typeshelf demande d'abord : voyez sa fenêtre.",
     "Activate {n} font": "Activer {n} police",
     "Activate {n} fonts": "Activer {n} polices",
     "Nothing to activate": "Rien à activer",
@@ -272,7 +273,7 @@
         if (auto && prefs.auto && state.connected && toActivate().some(function (f) {
           return !state.results[f.name];
         })) {
-          return activate();
+          return activate(true);
         }
       });
     }
@@ -306,7 +307,8 @@
       );
     }
 
-    function activate() {
+    /** `auto`: the panel asks on its own as the document opens, not because the user clicked. */
+    function activate(auto) {
       var fonts = toActivate();
       if (!fonts.length || state.busy) return Promise.resolve();
       state.busy = true;
@@ -318,9 +320,15 @@
           document: state.doc.name,
           scope: prefs.scope,
           google: prefs.google,
+          auto: !!auto,
         })
         .then(
           function (res) {
+            if (res.asked) {
+              // Typeshelf asks before turning anything on: its window lists the fonts.
+              state.message = t("Typeshelf asks first: see its window.");
+              return;
+            }
             var results = res.results || [];
             results.forEach(function (r) {
               state.results[r.name] = r;

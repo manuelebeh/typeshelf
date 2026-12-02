@@ -33,6 +33,8 @@ static ENABLED: AtomicBool = AtomicBool::new(true);
 static ALLOW_GOOGLE: AtomicBool = AtomicBool::new(true);
 /// A document that asks for one style gets the whole family of it turned on.
 static ALLOW_FAMILY: AtomicBool = AtomicBool::new(false);
+/// What a plugin does on its own when a document opens (`auto`) is held back: Typeshelf asks first.
+static ASK_FIRST: AtomicBool = AtomicBool::new(false);
 static LISTENING: AtomicBool = AtomicBool::new(false);
 static START_ERROR: Mutex<Option<String>> = Mutex::new(None);
 /// Where `figma-token` lives (Typeshelf's data folder), set once at start.
@@ -61,10 +63,11 @@ pub fn status() -> ApiStatus {
     }
 }
 
-pub fn configure(enabled: bool, allow_google: bool, allow_family: bool) -> ApiStatus {
+pub fn configure(enabled: bool, allow_google: bool, allow_family: bool, ask_first: bool) -> ApiStatus {
     ENABLED.store(enabled, Ordering::Relaxed);
     ALLOW_GOOGLE.store(allow_google, Ordering::Relaxed);
     ALLOW_FAMILY.store(allow_family, Ordering::Relaxed);
+    ASK_FIRST.store(ask_first, Ordering::Relaxed);
     status()
 }
 
@@ -225,6 +228,9 @@ struct ActivateRequest {
     scope: Option<String>,
     #[serde(default = "yes")]
     google: bool,
+    /// The plugin asks on its own, as the document opens; a click of the user does not set it.
+    #[serde(default)]
+    auto: bool,
 }
 
 fn yes() -> bool {
@@ -406,6 +412,15 @@ pub fn route(state: &AppState, req: &Request) -> (u16, Value, Option<Event>) {
             let scope = if body.scope.as_deref() == Some("persistent") { Scope::Persistent } else { Scope::Temporary };
             let google = body.google && ALLOW_GOOGLE.load(Ordering::Relaxed);
             let wanted: Vec<Wanted> = body.fonts.into_iter().map(Wanted::from).collect();
+            if body.auto && ASK_FIRST.load(Ordering::Relaxed) {
+                // Nothing is turned on: the document's card shows what is to do, and activating is its button.
+                let change = document_name(body.document).map(|document| {
+                    let results = font_status(state, &wanted);
+                    let fonts = wanted.iter().zip(&results).map(|(w, r)| status_report(w, r)).collect();
+                    documents(state).check(&client, &document, fonts, now())
+                });
+                return (200, json!({ "results": [], "asked": true }), change.map(|c| Event::Document(Box::new(c))));
+            }
             let (results, siblings) = activate_asked(state, &Activator::SYSTEM, &wanted, scope, google);
             let changed = siblings || results.iter().any(|r| r.status == "activated" || r.replaced.is_some());
             let fonts = results.iter().map(activation_report).collect();
@@ -1062,6 +1077,25 @@ mod tests {
         assert_eq!(route(&state, &Request { client: None, ..req("POST", "/v1/fonts/activate", body) }).0, 403);
         assert_eq!(route(&state, &req("POST", "/v1/fonts/activate", "{")).0, 400);
         assert_eq!(route(&state, &req("GET", "/nope", "")).0, 404);
+    }
+
+    #[test]
+    fn holds_back_what_a_plugin_does_on_its_own_when_asked_to() {
+        let state = temp_state();
+        let body =
+            |auto: bool| json!({ "fonts": ["Nonexistent-Font-123"], "document": "Poster.psd", "google": false, "auto": auto }).to_string();
+        ASK_FIRST.store(true, Ordering::Relaxed);
+        // Only requests with `auto` are held: the answer says so, and the card gets the font.
+        let (_, held, event) = route(&state, &req("POST", "/v1/fonts/activate", &body(true)));
+        let (_, clicked, _) = route(&state, &req("POST", "/v1/fonts/activate", &body(false)));
+        ASK_FIRST.store(false, Ordering::Relaxed);
+        assert_eq!((held["asked"].as_bool(), held["results"].as_array().map(Vec::len)), (Some(true), Some(0)));
+        let change = change(event);
+        assert_eq!(
+            (change.report.fonts[0].name.as_str(), change.report.fonts[0].state, change.activated),
+            ("Nonexistent-Font-123", "missing", false)
+        );
+        assert_eq!((clicked["asked"].as_bool(), clicked["results"][0]["status"].as_str()), (None, Some("missing")));
     }
 
     #[test]
