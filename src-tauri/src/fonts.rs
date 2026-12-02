@@ -452,6 +452,8 @@ pub fn scan_system(cache: ScanCache) -> SystemFonts {
     let mut files = font_files(&system_font_dirs());
     // Links Typeshelf itself creates on Linux are library fonts, not system ones.
     files.retain(|file| !file.components().any(|c| c.as_os_str().to_string_lossy().starts_with("typeshelf")));
+    // The fonts Creative Cloud synchronises are read like system ones; the interface tells them apart by their folder.
+    files.extend(crate::adobe::cache_files());
     scan_files(&files, cache)
 }
 
