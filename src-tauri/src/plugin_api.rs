@@ -447,6 +447,36 @@ fn documents(state: &AppState) -> std::sync::MutexGuard<'_, crate::documents::Do
     state.documents.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// Turns on the fonts of a document's card that are not yet (all of them when `names` is empty), in
+/// the version the document asks for, then updates the report. Only what the report lists counts.
+pub fn activate_for_document(
+    state: &AppState,
+    activator: &Activator,
+    client: &str,
+    document: Option<&str>,
+    names: &[String],
+    google: bool,
+) -> Result<Change, String> {
+    let report = documents(state)
+        .reports()
+        .into_iter()
+        .find(|r| r.client == client && r.document.as_deref() == document)
+        .ok_or("This document is not known any more")?;
+    let wanted: Vec<Wanted> = report
+        .fonts
+        .iter()
+        .filter(|f| if names.is_empty() { f.state != "available" && f.state != "activated" } else { names.contains(&f.name) })
+        .map(|f| Wanted { name: f.name.clone(), version: f.wanted_version.clone(), ..Default::default() })
+        .collect();
+    if wanted.is_empty() {
+        return Err("No font to activate".into());
+    }
+    let results = activate_with(state, activator, &wanted, Scope::Temporary, google && ALLOW_GOOGLE.load(Ordering::Relaxed));
+    let changed = results.iter().any(|r| r.status == "activated" || r.replaced.is_some());
+    let fonts = results.iter().map(activation_report).collect();
+    Ok(documents(state).activated(client, document, fonts, changed, now()))
+}
+
 fn document_name(name: Option<String>) -> Option<String> {
     name.map(|n| bridge::clip(&n, 200)).filter(|n| !n.is_empty())
 }
@@ -1170,6 +1200,30 @@ mod tests {
         assert_eq!((other.status, other.version_mismatch, other.replaced), ("active", true, None));
         assert!(other.message.unwrap().contains("version 3"));
         assert_eq!(scope_of(&state, &v2), Scope::Temporary);
+    }
+
+    #[test]
+    fn activates_the_fonts_of_a_card() {
+        let name = "TypeshelfCard-Regular";
+        let (state, [v1, _]) = two_versions(name);
+        let font = |wanted: Option<&str>| DocumentFont {
+            name: name.into(),
+            state: "inactive",
+            wanted_version: wanted.map(str::to_string),
+            in_library: true,
+            ..Default::default()
+        };
+        documents(&state).check("Photoshop", "Poster.psd", vec![font(Some("1.0"))], 1);
+
+        // Nothing named: every font still to activate is.
+        let change = activate_for_document(&state, &NOTHING, "Photoshop", Some("Poster.psd"), &[], false).unwrap();
+        assert!(change.activated);
+        assert_eq!(change.report.fonts[0].state, "activated");
+        assert_eq!(scope_of(&state, &v1), Scope::Temporary);
+
+        // A font already activated is not asked again; an unknown document is refused.
+        assert!(activate_for_document(&state, &NOTHING, "Photoshop", Some("Poster.psd"), &[], false).is_err());
+        assert!(activate_for_document(&state, &NOTHING, "Photoshop", Some("Other.psd"), &[], false).is_err());
     }
 
     #[test]

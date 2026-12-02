@@ -856,6 +856,20 @@ fn serve_backdrop(uri_path: &str) -> Response<Vec<u8>> {
 
 // ---------------------------------------------------------------- plugins
 
+/// Turns on the fonts of a document's card (all the ones still to activate when `names` is empty).
+#[tauri::command]
+async fn document_activate(app: AppHandle, client: String, document: Option<String>, names: Vec<String>, google: bool) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let change =
+            plugin_api::activate_for_document(&state, &activation::Activator::SYSTEM, &client, document.as_deref(), &names, google)?;
+        // The card and the library follow through the event the plugins' requests send too.
+        app.emit("document-fonts", change).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn plugin_api_status() -> plugin_api::ApiStatus {
     plugin_api::status()
@@ -1012,6 +1026,7 @@ pub fn run() {
             google_download,
             plugin_api_status,
             plugin_api_config,
+            document_activate,
             plugins_list,
             plugin_install,
             plugin_uninstall,

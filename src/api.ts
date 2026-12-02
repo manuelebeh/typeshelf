@@ -400,6 +400,9 @@ export const api = {
   pluginInstall: (id: string) => invoke<PluginInstallOutcome>("plugin_install", { id }),
   pluginUninstall: (id: string) => invoke<PluginInstallState>("plugin_uninstall", { id }),
   documentReports: () => invoke<DocumentReport[]>("document_reports"),
+  /** Turns on fonts of a document's card (every one still to activate when `names` is empty). */
+  documentActivate: (client: string, document: string | null, names: string[], google: boolean) =>
+    invoke<void>("document_activate", { client, document, names, google }),
   bridgeApps: () => invoke<ConnectedApp[]>("bridge_apps"),
   bridgeApply: (client: string, psName: string) => invoke<number>("bridge_apply", { client, psName }),
   bridgeRequestSelection: (client: string) => invoke<number>("bridge_request_selection", { client }),
