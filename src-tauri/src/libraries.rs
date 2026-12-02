@@ -766,6 +766,43 @@ mod tests {
     }
 
     #[test]
+    fn a_google_family_is_replaced_in_place_and_keeps_its_entry() {
+        let data = std::env::temp_dir().join(format!("typeshelf-google-update-{}", uuid::Uuid::new_v4()));
+        let state = AppState::for_tests(&data);
+        let folder = data.join("Fonts").join("Google Fonts").join("Demo");
+        let Some(face) = import_copy(&state, &folder.join("Demo-400.ttf")) else { return };
+        let ops = vec![crate::library::journal::Op::FaceStar { ids: vec![face.id.clone()], starred: true }];
+        current(&state).lock().commit(ops).unwrap();
+        // The new files: the same font in another version, as Google would serve it.
+        let fresh = data.join("staging").join("Demo");
+        assert!(bump_version(&folder.join("Demo-400.ttf"), &fresh.join("Demo-400.ttf")), "a second version could not be made");
+        let new_version = fonts::scan(&fresh.join("Demo-400.ttf"), 1).unwrap()[0].version.clone();
+        let (on, off) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let os = activation::Activator {
+            on: &|p, _| {
+                on.borrow_mut().push(p.to_path_buf());
+                Ok(())
+            },
+            off: &|p, _| {
+                off.borrow_mut().push(p.to_path_buf());
+                Ok(())
+            },
+        };
+        machine(&state).set_scope(&face.path, Scope::Persistent).unwrap();
+        let update = crate::replace_family(&state, &fresh, &folder, &os).unwrap();
+        assert_eq!((update.updated, update.added), (1, 0));
+        let after = current(&state).lock().faces().unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!((after[0].id.as_str(), after[0].path.as_str(), after[0].starred), (face.id.as_str(), face.path.as_str(), true));
+        assert_eq!(after[0].version, new_version);
+        assert_ne!(after[0].version, face.version);
+        assert!(after[0].versions.is_empty(), "the new files replace the old ones: no second version");
+        // Off before the file changed, on again afterwards, for the same file.
+        assert_eq!((off.borrow().clone(), on.borrow().clone()), (vec![PathBuf::from(&face.path)], vec![PathBuf::from(&face.path)]));
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
     fn another_version_of_a_font_is_followed_too() {
         let data = std::env::temp_dir().join(format!("typeshelf-version-{}", uuid::Uuid::new_v4()));
         let state = AppState::for_tests(&data);

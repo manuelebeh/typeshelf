@@ -225,6 +225,7 @@ const gf = (family: string, category: string, styles: string[], popularity: numb
   subsets: ["latin", "latin-ext"],
   popularity,
   dateAdded,
+  lastModified: "2025-08-19",
   cjk: false,
   ...extra,
 });
@@ -380,6 +381,15 @@ const commands: Record<string, (a: any) => unknown> = {
     throw new Error("Demo mode cannot restart");
   },
   google_catalog: () => ({ fetchedAt: Date.now() / 1000, families: googleFamilies }),
+  // Two of the families offered count as downloaded long ago; Google has changed one since.
+  google_installed: () => [
+    { family: googleFamilies[0].family, installed: "2024-03-02", latest: "2025-08-19", updateAvailable: true, bytes: 412_000 },
+    { family: googleFamilies[1].family, installed: "2025-08-19", latest: "2025-08-19", updateAvailable: false, bytes: 1_380_000 },
+  ],
+  google_update: async () => {
+    await new Promise((r) => setTimeout(r, 900));
+    return { updated: 4, added: 0 };
+  },
   google_download: async ({ family }: { family: string }) => {
     await new Promise((r) => setTimeout(r, 900));
     const g = googleFamilies.find((x) => x.family === family)!;

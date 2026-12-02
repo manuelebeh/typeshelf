@@ -1069,6 +1069,111 @@ async fn google_download(app: AppHandle, family: String) -> CmdResult<GoogleDown
     .map_err(|e| e.to_string())?
 }
 
+/// The Google families in the library, with whether Google changed them since they were downloaded.
+#[tauri::command]
+async fn google_installed(app: AppHandle) -> CmdResult<Vec<google::Installed>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut catalog = google::catalog(&google_cache(&state), false, now())?;
+        // A catalogue cached before the dates were kept: ask for a new one, once.
+        if !catalog.families.is_empty() && catalog.families.iter().all(|f| f.last_modified.is_empty()) {
+            catalog = google::catalog(&google_cache(&state), true, now()).unwrap_or(catalog);
+        }
+        Ok(google::installed(&current(&state).fonts_dir().join("Google Fonts"), &catalog))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GoogleUpdate {
+    /// Styles replaced by the new files.
+    updated: usize,
+    /// Styles the family has now and the library did not.
+    added: usize,
+}
+
+/// Downloads a family again and replaces its files. The styles stay the same entries of the library,
+/// with their favourites, collections and tags, and what was active is activated again.
+#[tauri::command]
+async fn google_update(app: AppHandle, family: String) -> CmdResult<GoogleUpdate> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let catalog = google::catalog(&google_cache(&state), false, now())?;
+        let entry = catalog.families.iter().find(|f| f.family == family).ok_or("Family not in the Google Fonts catalog")?;
+        let library = current(&state);
+        if library.lock().read_only() {
+            return Err("This library is view-only".into());
+        }
+        let root = library.fonts_dir().join("Google Fonts");
+        let staging = root.join(format!(".update-{}", uuid::Uuid::new_v4()));
+        let result = update_from(&state, entry, &root, &staging);
+        let _ = fs::remove_dir_all(&staging);
+        result
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn update_from(state: &AppState, entry: &google::GoogleFamily, root: &Path, staging: &Path) -> CmdResult<GoogleUpdate> {
+    // Nothing of the family is touched until every new file is here and readable.
+    google::download(entry, staging)?;
+    let name = google::safe_name(&entry.family);
+    replace_family(state, &staging.join(&name), &root.join(&name), &activation::Activator::SYSTEM)
+}
+
+/// Moves the files of `fresh` over those of `folder`, keeps the library entries of the styles that were
+/// there, and activates again what was on. Files of `folder` that `fresh` does not have are left alone.
+fn replace_family(state: &AppState, fresh: &Path, folder: &Path, os: &activation::Activator) -> CmdResult<GoogleUpdate> {
+    let library = current(state);
+    let files: Vec<PathBuf> = fs::read_dir(fresh).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
+    fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+
+    // What is on goes off while its file is replaced, then on again with the same scope.
+    let on: Vec<(PathBuf, Scope)> = files
+        .iter()
+        .map(|f| folder.join(f.file_name().unwrap_or_default()))
+        .filter_map(|dest| machine(state).scope_of(&dest.to_string_lossy()).ok().filter(|s| *s != Scope::None).map(|s| (dest, s)))
+        .collect();
+    for (dest, scope) in &on {
+        let _ = (os.off)(dest, *scope);
+    }
+    let mut replaced = Vec::new();
+    for file in &files {
+        let dest = folder.join(file.file_name().unwrap_or_default());
+        fs::rename(file, &dest).or_else(|_| fs::copy(file, &dest).map(|_| ())).map_err(|e| e.to_string())?;
+        replaced.push(dest);
+    }
+    let faces = library.lock().faces()?;
+    let mut ops = Vec::new();
+    {
+        let session = library.lock();
+        for dest in replaced.iter().filter(|p| fonts::is_font_file(p)) {
+            for mut scanned in fonts::scan(dest, now()).unwrap_or_default() {
+                scanned.path = dest.to_string_lossy().into_owned();
+                if let Some(kept) = faces.iter().find(|f| f.path == scanned.path && f.ps_name == scanned.ps_name) {
+                    ops.push(session.repoint_op(&kept.id, &scanned));
+                }
+            }
+        }
+    }
+    let updated = ops.len();
+    library.lock().commit(ops)?;
+    for (dest, scope) in &on {
+        if let Err(e) = (os.on)(dest, *scope) {
+            eprintln!("{e}");
+        }
+    }
+    if !on.is_empty() {
+        activation::finish_batch();
+    }
+    // Styles Google added since: imported like a first download.
+    let paths: Vec<String> = replaced.iter().filter(|p| fonts::is_font_file(p)).map(|p| p.to_string_lossy().into_owned()).collect();
+    let added = import_blocking(state, paths, false)?.imported;
+    Ok(GoogleUpdate { updated, added })
+}
+
 #[tauri::command]
 async fn language_support(app: AppHandle, id: String, samples: Vec<String>) -> CmdResult<Vec<bool>> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -1363,6 +1468,8 @@ pub fn run() {
             glyph_outline,
             google_catalog,
             google_download,
+            google_installed,
+            google_update,
             plugin_api_status,
             plugin_api_config,
             font_preferences,
