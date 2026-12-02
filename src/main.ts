@@ -72,6 +72,8 @@ interface Family {
   name: string;
   /** Every face is a font installed in the OS folders (always active, read-only file). */
   system: boolean;
+  /** Synchronised by Adobe Creative Cloud: read-only like a system font, in a section of its own. */
+  adobe: boolean;
   /** At least one face is recorded in the library (favourite, tags, collections). */
   inLibrary: boolean;
   faces: Face[];
@@ -302,6 +304,8 @@ const esc = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (c) => `
 const cssTag = (tag: string) => tag.replace(/[^A-Za-z0-9 _]/g, "");
 
 const isSystemFace = (f: Face) => f.id.startsWith("sys-");
+/** A font in the folder where Creative Cloud keeps the fonts it synchronises. */
+const isAdobePath = (path: string) => /[\\/]coresync[\\/]plugins[\\/]livetype/i.test(path);
 
 function stored(key: string, fallback: string): string {
   try {
@@ -601,6 +605,7 @@ function indexFamilies() {
         key: name,
         name,
         system: faces.every((f) => state.systemPaths.has(f.path)),
+        adobe: faces.every((f) => isAdobePath(f.path)),
         inLibrary: faces.some((f) => !isSystemFace(f)),
         faces,
         rep,
@@ -698,7 +703,9 @@ function matches(family: Family, key: string): boolean {
     case "all":
       return true;
     case "system":
-      return family.system;
+      return family.system && !family.adobe;
+    case "adobe":
+      return family.adobe;
     case "library":
       return family.inLibrary && !family.system;
     case "active":
@@ -1253,6 +1260,7 @@ function sidebarTitle(): string {
     all: t("All fonts"),
     starred: t("Favorites"),
     system: t("System fonts"),
+    adobe: t("Adobe Fonts"),
     library: t("Imported"),
     active: t("Active"),
     temporary: t("Temporarily active"),
@@ -1870,6 +1878,7 @@ function renderSidebar() {
     ${item("all", t("All fonts"), icon("all"))}
     ${item("starred", t("Favorites"), icon("star"))}
     ${item("system", t("System fonts"), icon("system"))}
+    ${state.families.some((f) => f.adobe) ? item("adobe", t("Adobe Fonts"), icon("cloud")) : ""}
     ${item("library", t("Imported"), icon("imported"))}
     ${item("recent", t("Recently added"), icon("recent"))}
     ${item("used", t("Recently used"), icon("used"))}
@@ -3541,7 +3550,7 @@ function renderDetail() {
       <div class="status-line">
         ${
           act === "system" || act === "missing"
-            ? `<span class="dot ${act}"></span><span>${esc(act === "missing" ? missingLabel(fam) : activationLabels().system)}</span>`
+            ? `<span class="dot ${act}"></span><span>${esc(act === "missing" ? missingLabel(fam) : fam.adobe ? t("Synchronised by Adobe Creative Cloud") : activationLabels().system)}</span>${fam.adobe ? `<button type="button" data-action="adobe-web">${t("Open on fonts.adobe.com")}</button>` : ""}`
             : `<div class="segmented" title="${esc(activationLabels()[act])}">
                 ${scopeButton("none", t("Off"), act === "inactive")}
                 ${scopeButton("temporary", t("Session"), act === "temporary")}
@@ -4822,6 +4831,8 @@ function wire() {
         return openCompare(pickedFamilies());
       case "reveal":
         return void revealItemInDir(actionEl.dataset.path!).catch((err) => toast(String(err), true));
+      case "adobe-web":
+        return void openUrl(`https://fonts.adobe.com/search?query=${encodeURIComponent(fam.name)}`).catch((err) => toast(String(err), true));
       case "copy-char":
         return copyChar(actionEl.dataset.cp);
       case "copy-svg": {

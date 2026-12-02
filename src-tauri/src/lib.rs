@@ -1,4 +1,5 @@
 mod activation;
+mod adobe;
 mod bridge;
 mod db;
 mod documents;
@@ -299,7 +300,8 @@ fn import_with(
     files.sort_by_key(|f| std::cmp::Reverse(formats::rank(f, preference)));
     let scans = fonts::parallel_map(&files, |file| fonts::scan(file, added_at));
     for (file, scanned) in files.into_iter().zip(scans) {
-        if formats::is_blocked(&file, "", "") {
+        // An Adobe font is licensed through the Adobe account: it is never copied into a library.
+        if adobe::is_cache_path(&file) || formats::is_blocked(&file, "", "") {
             summary.blocked.push(file_name(&file));
             continue;
         }

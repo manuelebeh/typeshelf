@@ -98,6 +98,7 @@ const faces: Face[] = [
   face(`${SUP}/Zapfino.ttf`, "Zapfino", "Regular", { classification: "script", addedAt: 0, width: 7, features: ["calt", "kern", "liga", "salt", "swsh"] }),
 ];
 
+const ADOBE = "/Users/demo/Library/Application Support/Adobe/CoreSync/plugins/livetype";
 const systemFaces: Face[] = [
   face(`${SUP}/Arial.ttf`, "Arial", "Regular", { classification: "sans" }),
   face(`${SUP}/Arial Bold.ttf`, "Arial", "Bold", { classification: "sans", weight: 700 }),
@@ -107,7 +108,12 @@ const systemFaces: Face[] = [
   face(`${SUP}/Impact.ttf`, "Impact", "Regular", { classification: "display", weight: 900, width: 3, features: ["kern"] }),
   face(`${SUP}/Andale Mono.ttf`, "Andale Mono", "Regular", { classification: "mono", mono: true }),
   face(`${SUP}/Apple Chancery.ttf`, "Apple Chancery", "Chancery", { classification: "script" }),
+  // Synchronised by Creative Cloud: read from its cache folder, whose files the demo stands in for.
+  face(`${ADOBE}/.r/.101`, "Chalkduster", "Regular", { classification: "display" }),
+  face(`${ADOBE}/.r/.102`, "Zapfino", "Regular", { classification: "script" }),
 ].map((f, i) => ({ ...f, id: `sys-demo-${i}`, addedAt: 1_700_000_000 + i * 86400 }));
+// The demo previews the real files these cache paths stand in for.
+const adobeFiles: Record<string, string> = { [`${ADOBE}/.r/.101`]: `${SUP}/Chalkduster.ttf`, [`${ADOBE}/.r/.102`]: `${SUP}/Zapfino.ttf` };
 
 const collections: Collection[] = ["Projects", "Brand identity", "Web & screens", "To try"].map((name, i) => ({
   id: `default-col-${i}`,
@@ -177,7 +183,8 @@ const stressPreviews = new Map<string, string>();
 let previewPaths = new Map<string, string>();
 function previewPath(id: string): string {
   if (!previewPaths.has(id)) previewPaths = new Map([...faces, ...systemFaces].map((f) => [f.id, f.path]));
-  return stressPreviews.get(id) ?? previewPaths.get(id) ?? "";
+  const path = stressPreviews.get(id) ?? previewPaths.get(id) ?? "";
+  return adobeFiles[path] ?? path;
 }
 
 function details(id: string): FaceDetails {
