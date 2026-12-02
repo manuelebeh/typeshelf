@@ -42,6 +42,7 @@ var FR = {
   "All the fonts of the document are available.": "Toutes les polices du document sont disponibles.",
   "This document uses no fonts.": "Ce document n'utilise aucune police.",
   "Activating {n} font…": "Activation de {n} police…",
+  "Typeshelf asks first: see its window.": "Typeshelf demande d'abord : voyez sa fenêtre.",
   "Activating {n} fonts…": "Activation de {n} polices…",
   "{n} font activated.": "{n} police activée.",
   "{n} fonts activated.": "{n} polices activées.",
@@ -176,7 +177,7 @@ function check(document, manual) {
     return;
   }
   say(t(missing.length > 1 ? "Activating {n} fonts…" : "Activating {n} font…", { n: missing.length }));
-  var body = { fonts: missing, document: title, scope: pref("persistent") ? "persistent" : "temporary", google: pref("google") };
+  var body = { fonts: missing, document: title, scope: pref("persistent") ? "persistent" : "temporary", google: pref("google"), auto: !manual };
   var activate = function (done) {
     report(function () {
       request("POST", "/v1/fonts/activate", body, done);
@@ -185,6 +186,10 @@ function check(document, manual) {
   activate(function (error, res) {
     if (error) {
       say(error);
+      return;
+    }
+    if (res.asked) {
+      say(t("Typeshelf asks first: see its window."));
       return;
     }
     var activated = (res.results || [])

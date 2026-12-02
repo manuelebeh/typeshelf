@@ -395,8 +395,8 @@ export const api = {
   googleDownload: (family: string) =>
     invoke<{ summary: ImportSummary; paths: string[] }>("google_download", { family }),
   pluginApiStatus: () => invoke<PluginApiStatus>("plugin_api_status"),
-  pluginApiConfig: (enabled: boolean, google: boolean, family: boolean) =>
-    invoke<PluginApiStatus>("plugin_api_config", { enabled, google, family }),
+  pluginApiConfig: (enabled: boolean, google: boolean, family: boolean, ask: boolean) =>
+    invoke<PluginApiStatus>("plugin_api_config", { enabled, google, family, ask }),
   pluginsList: () => invoke<PluginInstallState[]>("plugins_list"),
   pluginInstall: (id: string) => invoke<PluginInstallOutcome>("plugin_install", { id }),
   pluginUninstall: (id: string) => invoke<PluginInstallState>("plugin_uninstall", { id }),

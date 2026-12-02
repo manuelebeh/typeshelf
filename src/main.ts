@@ -358,6 +358,12 @@ const settings = {
     store("pluginsGoogle", String(v));
   },
   /** A document that asks for one style gets its whole family turned on. */
+  get pluginsAsk() {
+    return stored("pluginsAsk", "false") === "true";
+  },
+  set pluginsAsk(v: boolean) {
+    store("pluginsAsk", String(v));
+  },
   get pluginsFamily() {
     return stored("pluginsFamily", "false") === "true";
   },
@@ -795,7 +801,7 @@ function showPluginStatus(status: PluginApiStatus | null) {
 
 async function configurePlugins() {
   try {
-    showPluginStatus(await api.pluginApiConfig(settings.plugins, settings.pluginsGoogle, settings.pluginsFamily));
+    showPluginStatus(await api.pluginApiConfig(settings.plugins, settings.pluginsGoogle, settings.pluginsFamily, settings.pluginsAsk));
   } catch {
     showPluginStatus(null);
   }
@@ -4412,6 +4418,8 @@ function wire() {
     $<HTMLInputElement>("#setting-plugins-google").disabled = !settings.plugins;
     $<HTMLInputElement>("#setting-plugins-family").checked = settings.pluginsFamily;
     $<HTMLInputElement>("#setting-plugins-family").disabled = !settings.plugins;
+    $<HTMLInputElement>("#setting-plugins-ask").checked = settings.pluginsAsk;
+    $<HTMLInputElement>("#setting-plugins-ask").disabled = !settings.plugins;
     api.pluginApiStatus().then(showPluginStatus, () => showPluginStatus(null));
     renderPluginList();
     pluginMessage("");
@@ -4483,6 +4491,7 @@ function wire() {
     settings.plugins = (e.target as HTMLInputElement).checked;
     $<HTMLInputElement>("#setting-plugins-google").disabled = !settings.plugins;
     $<HTMLInputElement>("#setting-plugins-family").disabled = !settings.plugins;
+    $<HTMLInputElement>("#setting-plugins-ask").disabled = !settings.plugins;
     configurePlugins();
   });
   $("#plugin-list").addEventListener("click", (e) => {
@@ -4496,6 +4505,10 @@ function wire() {
   });
   $<HTMLInputElement>("#setting-plugins-family").addEventListener("change", (e) => {
     settings.pluginsFamily = (e.target as HTMLInputElement).checked;
+    configurePlugins();
+  });
+  $<HTMLInputElement>("#setting-plugins-ask").addEventListener("change", (e) => {
+    settings.pluginsAsk = (e.target as HTMLInputElement).checked;
     configurePlugins();
   });
   $("#reveal-library").addEventListener("click", () => {

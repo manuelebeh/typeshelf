@@ -876,8 +876,8 @@ fn plugin_api_status() -> plugin_api::ApiStatus {
 }
 
 #[tauri::command]
-fn plugin_api_config(enabled: bool, google: bool, family: bool) -> plugin_api::ApiStatus {
-    plugin_api::configure(enabled, google, family)
+fn plugin_api_config(enabled: bool, google: bool, family: bool, ask: bool) -> plugin_api::ApiStatus {
+    plugin_api::configure(enabled, google, family, ask)
 }
 
 /// The design applications whose Typeshelf plugin is running.

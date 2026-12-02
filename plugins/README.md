@@ -167,6 +167,11 @@ Typeshelf quits, the default) or `persistent`. A result may also carry `version`
 `versionMismatch` (the copy in use is not of the version asked) and `replaced` (the version turned
 off to use the right one).
 
+A request sent on its own when a document opens carries `"auto": true`. If the user chose *Ask before
+activating* in Settings › Plugins, Typeshelf then activates nothing: it answers `{ "results": [],
+"asked": true }` and shows the document card, where the user activates from. Requests without `auto`
+(the panel's own button) always activate.
+
 A plugin cannot be called, so the plugins that can apply a font poll every second:
 
 ```http
