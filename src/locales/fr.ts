@@ -626,4 +626,12 @@ export const fr: Record<string, string> = {
   "{n} of {total} family": "{n} sur {total} famille",
   "{n} of {total} families": "{n} sur {total} familles",
   "Writing system": "Écriture",
+  "All fields": "Tous les champs",
+  "PostScript name": "Nom PostScript",
+  "Search in": "Rechercher dans",
+  "Punjabi": "Pendjabi",
+  "Reset the layout": "Rétablir l’ordre",
+  "Unpin": "Désépingler",
+  "Keep in view": "Garder en vue",
+  "Drag to reorder": "Glisser pour réordonner",
 };
