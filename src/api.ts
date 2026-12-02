@@ -226,6 +226,18 @@ export interface DuplicateGroup {
   conflict: boolean;
 }
 
+/** The last time a font was used on this computer. */
+export interface FontUsage {
+  psName: string;
+  family: string;
+  /** Turned on by hand, turned on because a document asked, or applied in an application. */
+  kind: "activated" | "auto" | "applied";
+  /** The application concerned; empty for Typeshelf itself. */
+  app: string;
+  /** Seconds since 1970. */
+  at: number;
+}
+
 export interface Insights {
   faces: number;
   activeFaces: number;
@@ -377,6 +389,8 @@ export const api = {
   /** Turns styles on or off: the styles of a collection that are not asked for stay as they are. */
   setFacesActivation: (faces: { path: string; faceIndex: number }[], scope: Scope) =>
     invoke<string[]>("set_faces_activation", { faces, scope }),
+  /** The last use of each font within `days`, most recent first. */
+  usageRecent: (days: number) => invoke<FontUsage[]>("usage_recent", { days }),
   setStarred: (family: string, starred: boolean) => invoke<void>("set_starred", { family, starred }),
   setNote: (family: string, note: string) => invoke<void>("set_note", { family, note }),
   createCollection: (name: string) => invoke<string>("create_collection", { name }),

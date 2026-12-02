@@ -11,6 +11,7 @@ use crate::bridge::{self, Outcome, Selection};
 use crate::documents::{Change, DocumentFont};
 use crate::formats;
 use crate::library::manage;
+use crate::machine::{UsageEvent, Use};
 use crate::model::{every_copy, Face, Scope};
 use crate::subsets;
 use crate::versions::{self, Fit};
@@ -425,6 +426,7 @@ pub fn route(state: &AppState, req: &Request) -> (u16, Value, Option<Event>) {
             }
             let (results, siblings) = activate_asked(state, &Activator::SYSTEM, &wanted, scope, google);
             let changed = siblings || results.iter().any(|r| r.status == "activated" || r.replaced.is_some());
+            record_activated(state, &results, if body.auto { Use::Auto } else { Use::Activated }, &client);
             let fonts = results.iter().map(activation_report).collect();
             let change = documents(state).activated(&client, document_name(body.document).as_deref(), fonts, changed, now());
             (200, json!({ "results": results }), Some(Event::Document(Box::new(change))))
@@ -493,6 +495,7 @@ pub fn activate_for_document(
     }
     let (results, siblings) = activate_asked(state, activator, &wanted, Scope::Temporary, google && ALLOW_GOOGLE.load(Ordering::Relaxed));
     let changed = siblings || results.iter().any(|r| r.status == "activated" || r.replaced.is_some());
+    record_activated(state, &results, Use::Activated, client);
     let fonts = results.iter().map(activation_report).collect();
     Ok(documents(state).activated(client, document, fonts, changed, now()))
 }
@@ -566,8 +569,29 @@ pub fn apply_font(state: &AppState, client: &str, ps_name: &str) -> Result<u64, 
     match result.status {
         "missing" => Err(format!("{ps_name} is not on this computer")),
         "error" => Err(result.message.unwrap_or_else(|| format!("{ps_name} could not be activated"))),
-        _ => bridge::global().enqueue(Instant::now(), client, bridge::APPLY, Some(result.name)),
+        _ => {
+            let id = bridge::global().enqueue(Instant::now(), client, bridge::APPLY, Some(result.name.clone()))?;
+            record_activated(state, &[FontResult { status: "activated", ..result }], Use::Applied, client);
+            Ok(id)
+        }
     }
+}
+
+/// Notes in the journal the fonts this request turned on (or switched version of) for `app`.
+fn record_activated(state: &AppState, results: &[FontResult], kind: Use, app: &str) {
+    let at = now();
+    let events: Vec<UsageEvent> = results
+        .iter()
+        .filter(|r| r.status == "activated" || r.replaced.is_some())
+        .map(|r| UsageEvent {
+            ps_name: r.name.clone(),
+            family: r.family.clone().unwrap_or_else(|| r.name.clone()),
+            kind,
+            app: app.to_string(),
+            at,
+        })
+        .collect();
+    crate::record_usage(state, &events);
 }
 
 /// The token Typeshelf gave the installed Figma plugin, compared without stopping at the first difference.
@@ -1096,6 +1120,32 @@ mod tests {
 
     fn figma<'a>(method: &'a str, url: &'a str, body: &'a str) -> Request<'a> {
         Request { origin: Some("null"), token: Some(FIGMA_TOKEN), client: Some("Figma"), ..req(method, url, body) }
+    }
+
+    #[test]
+    fn journals_the_fonts_turned_on_for_an_app() {
+        let state = temp_state();
+        let result = |name: &str, status, replaced: Option<&str>| FontResult {
+            name: name.into(),
+            status,
+            version: None,
+            wanted_version: None,
+            version_mismatch: false,
+            replaced: replaced.map(String::from),
+            family: Some("Fam".into()),
+            source: None,
+            message: None,
+        };
+        let results =
+            [result("A", "activated", None), result("B", "active", None), result("C", "active", Some("1.0")), result("D", "missing", None)];
+        record_activated(&state, &results, Use::Auto, "Photoshop");
+        record_activated(&state, &results[..1], Use::Activated, "Photoshop");
+
+        let recent = machine(&state).recent_usage(0).unwrap();
+        // B was on already, D is missing: neither was turned on.
+        assert_eq!(recent.iter().map(|r| r.ps_name.as_str()).collect::<std::collections::BTreeSet<_>>(), ["A", "C"].into());
+        assert_eq!(machine(&state).auto_count(0).unwrap().events, 2);
+        assert!(recent.iter().all(|r| r.app == "Photoshop"));
     }
 
     #[test]

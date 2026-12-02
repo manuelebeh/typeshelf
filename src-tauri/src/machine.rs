@@ -5,6 +5,7 @@ use crate::fonts::{CachedFile, ScanCache};
 use crate::model::Scope;
 use crate::traits::Traits;
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -36,6 +37,71 @@ pub struct CachedTraits {
     pub traits: Traits,
 }
 
+/// What happened to a font: turned on by hand, turned on because a document asked, or applied in an app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Use {
+    Activated,
+    Auto,
+    Applied,
+}
+
+impl Use {
+    fn as_str(self) -> &'static str {
+        match self {
+            Use::Activated => "activated",
+            Use::Auto => "auto",
+            Use::Applied => "applied",
+        }
+    }
+
+    fn parse(s: &str) -> Use {
+        match s {
+            "auto" => Use::Auto,
+            "applied" => Use::Applied,
+            _ => Use::Activated,
+        }
+    }
+}
+
+/// One use of a font, to record.
+#[derive(Debug, Clone)]
+pub struct UsageEvent {
+    pub ps_name: String,
+    pub family: String,
+    pub kind: Use,
+    /// The application that asked or received it; empty for Typeshelf itself.
+    pub app: String,
+    pub at: i64,
+}
+
+/// The last use of a font.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageRow {
+    pub ps_name: String,
+    pub family: String,
+    pub kind: Use,
+    pub app: String,
+    pub at: i64,
+}
+
+/// How often documents had fonts turned on for them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)] // read by Insights in a later change
+pub struct AutoCount {
+    /// Distinct fonts, over the period.
+    pub fonts: usize,
+    pub events: usize,
+    /// Every one still remembered.
+    pub total: usize,
+}
+
+/// The journal is kept this long, and to this many lines.
+const USAGE_DAYS: i64 = 180;
+const USAGE_LINES: i64 = 5000;
+
 /// (file path, face index) → what was measured there.
 pub type TraitCache = HashMap<(String, u32), CachedTraits>;
 
@@ -66,6 +132,14 @@ impl MachineDb {
                  traits TEXT NOT NULL,
                  PRIMARY KEY (path, face_index)
              );
+             CREATE TABLE IF NOT EXISTS usage (
+                 ps_name TEXT NOT NULL,
+                 family TEXT NOT NULL,
+                 kind TEXT NOT NULL,
+                 app TEXT NOT NULL,
+                 at INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS usage_at ON usage (at);
              CREATE TABLE IF NOT EXISTS system_cache (
                  path TEXT PRIMARY KEY,
                  modified INTEGER NOT NULL,
@@ -135,6 +209,59 @@ impl MachineDb {
         let mut stmt = self.conn.prepare("SELECT file, path, face_index FROM extracted").map_err(err)?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?;
         rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    // ---- Usage ----
+
+    /// Adds uses to the journal, and drops what is too old or beyond the line limit.
+    pub fn record_usage(&self, events: &[UsageEvent]) -> R<()> {
+        let Some(latest) = events.iter().map(|e| e.at).max() else { return Ok(()) };
+        let mut insert =
+            self.conn.prepare("INSERT INTO usage (ps_name, family, kind, app, at) VALUES (?1, ?2, ?3, ?4, ?5)").map_err(err)?;
+        for e in events {
+            insert.execute(params![e.ps_name, e.family, e.kind.as_str(), e.app, e.at]).map_err(err)?;
+        }
+        self.conn.execute("DELETE FROM usage WHERE at < ?1", [latest - USAGE_DAYS * 86400]).map_err(err)?;
+        self.conn
+            .execute("DELETE FROM usage WHERE rowid NOT IN (SELECT rowid FROM usage ORDER BY at DESC, rowid DESC LIMIT ?1)", [USAGE_LINES])
+            .map_err(err)?;
+        Ok(())
+    }
+
+    /// The last use of each font since `since`, most recent first.
+    pub fn recent_usage(&self, since: i64) -> R<Vec<UsageRow>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT ps_name, family, kind, app, MAX(at) AS last FROM usage WHERE at >= ?1
+                 GROUP BY ps_name ORDER BY last DESC, ps_name",
+            )
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([since], |r| {
+                Ok(UsageRow {
+                    ps_name: r.get(0)?,
+                    family: r.get(1)?,
+                    kind: Use::parse(&r.get::<_, String>(2)?),
+                    app: r.get(3)?,
+                    at: r.get(4)?,
+                })
+            })
+            .map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    /// The fonts turned on for documents since `since`.
+    #[allow(dead_code)] // read by Insights in a later change
+    pub fn auto_count(&self, since: i64) -> R<AutoCount> {
+        let count = |sql: &str, args: &[i64]| -> R<usize> {
+            self.conn.query_row(sql, rusqlite::params_from_iter(args), |r| r.get::<_, i64>(0)).map(|n| n as usize).map_err(err)
+        };
+        Ok(AutoCount {
+            fonts: count("SELECT COUNT(DISTINCT ps_name) FROM usage WHERE kind = 'auto' AND at >= ?1", &[since])?,
+            events: count("SELECT COUNT(*) FROM usage WHERE kind = 'auto' AND at >= ?1", &[since])?,
+            total: count("SELECT COUNT(*) FROM usage WHERE kind = 'auto'", &[])?,
+        })
     }
 
     // ---- Settings ----
@@ -349,5 +476,42 @@ mod tests {
         assert_eq!(db.libraries().unwrap().iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["l1", "l2"]);
         db.forget("l1").unwrap();
         assert!(db.library("l1").unwrap().is_none());
+    }
+
+    #[test]
+    fn keeps_the_last_use_of_each_font() {
+        let db = temp();
+        let event = |name: &str, kind, app: &str, at| UsageEvent { ps_name: name.into(), family: "Fam".into(), kind, app: app.into(), at };
+        db.record_usage(&[event("A", Use::Activated, "", 100), event("B", Use::Auto, "Photoshop", 150)]).unwrap();
+        db.record_usage(&[event("A", Use::Applied, "Photoshop", 200), event("B", Use::Auto, "Sketch", 160)]).unwrap();
+
+        let recent = db.recent_usage(0).unwrap();
+        assert_eq!(
+            recent.iter().map(|r| (r.ps_name.as_str(), r.kind, r.at)).collect::<Vec<_>>(),
+            [("A", Use::Applied, 200), ("B", Use::Auto, 160)]
+        );
+        assert_eq!(recent[1].app, "Sketch");
+        assert_eq!(db.recent_usage(180).unwrap().len(), 1);
+
+        assert_eq!(db.auto_count(0).unwrap(), AutoCount { fonts: 1, events: 2, total: 2 });
+        assert_eq!(db.auto_count(155).unwrap(), AutoCount { fonts: 1, events: 1, total: 2 });
+    }
+
+    #[test]
+    fn forgets_old_and_excess_uses() {
+        let db = temp();
+        let event = |at| UsageEvent { ps_name: format!("F{at}"), family: "Fam".into(), kind: Use::Activated, app: String::new(), at };
+        let day = 86400;
+        db.record_usage(&[event(1)]).unwrap();
+        // Months later, the first one is gone.
+        db.record_usage(&[event(1 + 200 * day)]).unwrap();
+        assert_eq!(db.recent_usage(0).unwrap().len(), 1);
+
+        let many: Vec<_> = (0..USAGE_LINES + 20).map(|i| event(300 * day + i)).collect();
+        db.record_usage(&many).unwrap();
+        let total: i64 = db.conn.query_row("SELECT COUNT(*) FROM usage", [], |r| r.get(0)).unwrap();
+        assert_eq!(total, USAGE_LINES);
+        // The newest stay.
+        assert_eq!(db.recent_usage(0).unwrap()[0].at, 300 * day + USAGE_LINES + 19);
     }
 }
