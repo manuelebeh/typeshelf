@@ -15,8 +15,8 @@ export const LOCALES = [
   { code: "ru", name: "Русский", ready: true },
   { code: "uk", name: "Українська", ready: true },
   { code: "ja", name: "日本語", ready: true },
-  { code: "ko", name: "한국어", ready: false },
-  { code: "zh-Hans", name: "简体中文", ready: false },
+  { code: "ko", name: "한국어", ready: true },
+  { code: "zh-Hans", name: "简体中文", ready: true },
   { code: "zh-Hant", name: "繁體中文", ready: false },
 ] as const;
 
