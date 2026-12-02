@@ -52,6 +52,7 @@ The panels follow the system language (English, or French on a French system).
 | `illustrator/`   | Illustrator 2021 (25) and later   | CEP + ExtendScript            |
 | `after-effects/` | After Effects 2024 (24) and later | CEP + ExtendScript            |
 | `indesign/`      | InDesign and InCopy 2019 (14) and later | CEP + ExtendScript            |
+| `premiere/`      | Premiere Pro 25.6 and later       | UXP (manifest v5)             |
 | `sketch/`        | Sketch (tried in 2026.1)          | Sketch plugin (JavaScript)    |
 | `figma/`         | Figma desktop app                 | Figma plugin (sandbox + panel)|
 | `shared/`        | Common panel (`panel-core.js`, `panel.css`), CEP plumbing (`cep.js`), the Figma panel's adapter and build script, and a preview page | - |
@@ -89,6 +90,20 @@ rebuilds `figma/ui.html`, which inlines the panel (Figma loads one HTML file).
 - Hidden files such as `.debug` are not copied.
 
 ## Installing for development
+
+### Premiere Pro
+
+Not installed by the one-click installer yet: Premiere has no folder Typeshelf is known to be able to
+register a plugin in.
+
+1. Install **UXP Developer Tool** from the Creative Cloud app.
+2. *Add Plugin*, choose `plugins/premiere/manifest.json`, then *Load*.
+3. The panel is in **Window ▸ UXP Plugins ▸ Typeshelf**.
+
+Limits of what Premiere gives a plugin: the font of a text graphic can only be read from the text
+value of a clip's parameter (`MogrtText.getFontName()`, documented since Premiere 27.0), so on 25.6 to
+26.x the panel finds no fonts. It cannot apply a font to a graphic, and Premiere has no event for a
+changed project: the panel looks at the active sequence every three seconds.
 
 ### Photoshop
 
