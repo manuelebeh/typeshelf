@@ -17,7 +17,7 @@ export const LOCALES = [
   { code: "ja", name: "日本語", ready: true },
   { code: "ko", name: "한국어", ready: true },
   { code: "zh-Hans", name: "简体中文", ready: true },
-  { code: "zh-Hant", name: "繁體中文", ready: false },
+  { code: "zh-Hant", name: "繁體中文", ready: true },
 ] as const;
 
 export type Locale = (typeof LOCALES)[number]["code"];
