@@ -270,6 +270,19 @@ pub struct GlyphOutline {
     pub metrics: FaceMetrics,
 }
 
+/// One symbol of an icon font, with every way the font names it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IconGlyph {
+    pub glyph_id: u16,
+    /// The character that draws it, often one of the private use area.
+    pub codepoint: Option<u32>,
+    /// Its name in the font (`post` or CFF), when it has a real one.
+    pub name: Option<String>,
+    /// The words that turn into it through ligatures, as in `home` for a house.
+    pub ligatures: Vec<String>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FaceDetails {

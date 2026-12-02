@@ -41,6 +41,14 @@ export interface Traits {
   scripts: string[];
 }
 
+/** One symbol of an icon font. */
+export interface IconGlyph {
+  glyphId: number;
+  codepoint: number | null;
+  name: string | null;
+  ligatures: string[];
+}
+
 export interface Face {
   id: string;
   path: string;
@@ -476,6 +484,9 @@ export const api = {
   /** A font let go outside the window: the application under the pointer gets it, when it has a plugin. `null` elsewhere. */
   bridgeDrop: (psName: string) => invoke<{ client: string; id: number } | null>("bridge_drop", { psName }),
   bridgeRequestSelection: (client: string) => invoke<number>("bridge_request_selection", { client }),
+  /** The symbols of an icon font: characters, names and the words ligatures turn into them. */
+  iconGlyphs: (id: string) => invoke<IconGlyph[]>("icon_glyphs", { id }),
+  glyphOutlineById: (id: string, glyph: number) => invoke<GlyphOutline>("glyph_outline_by_id", { id, glyph }),
   glyphOutline: (id: string, character: number) => invoke<GlyphOutline>("glyph_outline", { id, character }),
   languageSupport: (id: string, samples: string[]) => invoke<boolean[]>("language_support", { id, samples }),
   /** For each (face id, text), the characters of the text the face has no glyph for. */
