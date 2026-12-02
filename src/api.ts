@@ -1,4 +1,5 @@
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
+import type { GlyphOutline } from "./outline";
 
 /** A newer release, as the backend found it. */
 export interface UpdateInfo {
@@ -462,6 +463,7 @@ export const api = {
   /** A font let go outside the window: the application under the pointer gets it, when it has a plugin. `null` elsewhere. */
   bridgeDrop: (psName: string) => invoke<{ client: string; id: number } | null>("bridge_drop", { psName }),
   bridgeRequestSelection: (client: string) => invoke<number>("bridge_request_selection", { client }),
+  glyphOutline: (id: string, character: number) => invoke<GlyphOutline>("glyph_outline", { id, character }),
   languageSupport: (id: string, samples: string[]) => invoke<boolean[]>("language_support", { id, samples }),
   /** For each (face id, text), the characters of the text the face has no glyph for. */
   missingCharacters: (requests: [string, string][]) => invoke<number[][]>("missing_characters", { requests }),
