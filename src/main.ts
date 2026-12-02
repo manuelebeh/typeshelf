@@ -591,20 +591,23 @@ function activation(family: Family): Activation {
 
 function activationOf(family: Family): Activation {
   if (!family.paths.length) return "missing";
-  const own = family.paths.filter((p) => !state.systemPaths.has(p));
+  const own = family.faces.filter((f) => f.available && !state.systemPaths.has(f.path));
   if (!own.length) return "system";
-  const scopes = own.map((p) => scopeOfFile(family, p));
+  const scopes = own.map(scopeOfFace);
   if (scopes.every((s) => s === "none")) return "inactive";
   if (scopes.every((s) => s === "temporary")) return "temporary";
   if (scopes.every((s) => s === "persistent")) return "persistent";
   return "mixed";
 }
 
-/** The scope of a family's file, or of the other version turned on in its place. */
-function scopeOfFile(family: Family, path: string): Scope {
+/** The scope of a file's style: the file's, or that of the style alone (collections), or of the other version turned on in its place. */
+function scopeOfCopy(path: string, faceIndex: number): Scope | undefined {
   const active = state.lib?.activation ?? {};
-  const versions = family.faces.filter((f) => f.path === path).flatMap((f) => f.versions ?? []);
-  return active[path] ?? versions.map((v) => active[v.path]).find(Boolean) ?? "none";
+  return active[path] ?? active[`${path}#${faceIndex}`];
+}
+
+function scopeOfFace(face: Face): Scope {
+  return scopeOfCopy(face.path, face.faceIndex) ?? (face.versions ?? []).map((v) => scopeOfCopy(v.path, v.faceIndex)).find(Boolean) ?? "none";
 }
 
 const activationLabels = (): Record<Activation, string> => ({
@@ -1215,12 +1218,15 @@ async function libraryAction(families: Family[], action: () => Promise<unknown>,
 }
 
 const setScope = (families: Family[], scope: Scope) => {
-  const paths = families.flatMap((f) => f.paths).filter((p) => !state.systemPaths.has(p));
-  if (!paths.length) {
+  const faces = families
+    .flatMap((f) => f.faces)
+    .filter((f) => f.available && !state.systemPaths.has(f.path))
+    .map((f) => ({ path: f.path, faceIndex: f.faceIndex }));
+  if (!faces.length) {
     const missing = families.every((f) => !f.paths.length);
     return toast(missing ? activationLabels().missing : t("System fonts are always active."));
   }
-  return run(api.setActivation(paths, scope));
+  return run(api.setFacesActivation(faces, scope));
 };
 
 const setStarred = (fam: Family, starred: boolean) => setStarredAll([fam], starred);
@@ -3318,7 +3324,7 @@ function instanceOn(details: FaceDetails, inst: Instance): boolean {
 function renderVersions(face: Face): string {
   if (!face.versions?.length) return "";
   const row = (v: FaceVersion, isDefault: boolean) => {
-    const scope = state.lib?.activation[v.path] ?? "none";
+    const scope = scopeOfCopy(v.path, v.faceIndex) ?? "none";
     const at = `data-path="${esc(v.path)}" data-index="${v.faceIndex}"`;
     return `<li>
       <div class="version-name">

@@ -49,6 +49,7 @@ impl MachineDb {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              CREATE TABLE IF NOT EXISTS activation (path TEXT PRIMARY KEY, scope TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS extracted (file TEXT PRIMARY KEY, path TEXT NOT NULL, face_index INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS library (
                  id TEXT PRIMARY KEY,
@@ -102,6 +103,38 @@ impl MachineDb {
         }
         .map(|_| ())
         .map_err(err)
+    }
+
+    // ---- Styles of collections activated on their own ----
+
+    /// Remembers that `file` holds face `face_index` of the collection `path`.
+    pub fn set_extracted(&self, file: &str, path: &str, face_index: u32) -> R<()> {
+        self.conn
+            .execute(
+                "INSERT INTO extracted (file, path, face_index) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(file) DO UPDATE SET path = excluded.path, face_index = excluded.face_index",
+                params![file, path, face_index],
+            )
+            .map(|_| ())
+            .map_err(err)
+    }
+
+    pub fn forget_extracted(&self, file: &str) -> R<()> {
+        self.conn.execute("DELETE FROM extracted WHERE file = ?1", [file]).map(|_| ()).map_err(err)
+    }
+
+    /// The standalone files made from the faces of a collection: (file, face index).
+    pub fn extracted_of(&self, path: &str) -> R<Vec<(String, u32)>> {
+        let mut stmt = self.conn.prepare("SELECT file, face_index FROM extracted WHERE path = ?1").map_err(err)?;
+        let rows = stmt.query_map([path], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    /// Every standalone file: (file, collection, face index).
+    pub fn extracted_all(&self) -> R<Vec<(String, String, u32)>> {
+        let mut stmt = self.conn.prepare("SELECT file, path, face_index FROM extracted").map_err(err)?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
     }
 
     // ---- Settings ----

@@ -397,6 +397,23 @@ fn is_visible(cp: u32) -> bool {
     !(cp < 0x20 || (0x7F..0xA0).contains(&cp) || (0xD800..0xE000).contains(&cp) || cp == 0xFEFF)
 }
 
+/// The faces of a collection (.ttc/.otc) with their PostScript names, or `None` for any other file.
+pub fn collection_faces(path: &Path) -> Option<Vec<(u32, String)>> {
+    let data = map(path).ok()?;
+    let count = ttf_parser::fonts_in_collection(&data)?;
+    Some(
+        (0..count)
+            .map(|index| {
+                let ps_name = ttf_parser::Face::parse(&data, index)
+                    .ok()
+                    .and_then(|face| name(&face, &[name_id::POST_SCRIPT_NAME]))
+                    .unwrap_or_else(|| format!("face{index}"));
+                (index, ps_name)
+            })
+            .collect(),
+    )
+}
+
 /// Returns a standalone font for face `index`. For collections, the face's tables
 /// are copied into a fresh single-font file so web views can load them.
 pub fn face_bytes(data: &[u8], index: u32) -> Option<Vec<u8>> {

@@ -132,14 +132,25 @@ pub fn sync(state: &AppState, os: &activation::Activator) -> CmdResult<bool> {
     };
     let machine = machine(state);
     machine.set_device(&open.id, session.device_id())?;
+    let mut released = Vec::new();
     for path in gone {
+        if session.path_in_use(&path)? {
+            continue;
+        }
+        released.push(path.clone());
         let scope = machine.scope_of(&path)?;
-        if scope == Scope::None || session.path_in_use(&path)? {
+        if scope == Scope::None {
             continue;
         }
         match (os.off)(Path::new(&path), scope) {
             Ok(()) => machine.set_scope(&path, Scope::None)?,
             Err(e) => eprintln!("{e}"),
+        }
+    }
+    drop(machine);
+    for path in released {
+        for e in crate::subsets::release(state, os, &path) {
+            eprintln!("{e}");
         }
     }
     activation::finish_batch();

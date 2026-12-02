@@ -11,6 +11,7 @@ mod machine;
 mod model;
 mod plugin_api;
 mod plugin_install;
+mod subsets;
 mod traits;
 mod updates;
 mod versions;
@@ -19,7 +20,7 @@ use library::journal::Op;
 use library::{manage, OpenLibrary};
 use machine::MachineDb;
 use model::{every_copy, Face, FaceDetails, ImportSummary, Library, Scope};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -173,7 +174,7 @@ fn library_blocking(state: &AppState) -> CmdResult<Library> {
             tag_membership: session.tag_membership()?,
             smart_sets: session.smart_sets()?,
             notes: session.notes()?,
-            activation: machine(state).activation()?,
+            activation: subsets::reported(state)?,
             fonts_dir: library.fonts_dir().to_string_lossy().into_owned(),
         }
     };
@@ -356,6 +357,9 @@ fn remove_families(state: State<AppState>, families: Vec<String>) -> CmdResult<V
             }
         }
     }
+    for path in &paths {
+        errors.extend(subsets::release(&state, &activation::Activator::SYSTEM, path));
+    }
     activation::finish_batch();
     session.commit(vec![Op::FaceRemove { ids: faces.iter().map(|f| f.id.clone()).collect() }])?;
     // Files copied into the library go to the Trash once nothing references them.
@@ -397,6 +401,68 @@ async fn trash_copies(app: AppHandle, paths: Vec<String>) -> CmdResult<Vec<Strin
 }
 
 // ---------------------------------------------------------------- activation
+
+/// A style of a font file: what the interface turns on or off.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FaceRef {
+    path: String,
+    face_index: u32,
+}
+
+/// Turns styles on or off. The styles asked for are the only ones of a collection that come on:
+/// see `subsets`.
+#[tauri::command]
+fn set_faces_activation(state: State<AppState>, faces: Vec<FaceRef>, scope: Scope) -> CmdResult<Vec<String>> {
+    activate_faces(&state, &activation::Activator::SYSTEM, faces, scope)
+}
+
+fn activate_faces(state: &AppState, os: &activation::Activator, faces: Vec<FaceRef>, scope: Scope) -> CmdResult<Vec<String>> {
+    let mut by_path: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+    for face in faces {
+        by_path.entry(face.path).or_default().insert(face.face_index);
+    }
+    let mut files: Vec<String> = Vec::new();
+    // Styles of a collection that was on as a whole and that stay on after some were turned off.
+    let mut remaining: Vec<(String, BTreeSet<u32>, Scope)> = Vec::new();
+    for (path, wanted) in &by_path {
+        if fonts::is_system_path(Path::new(path)) {
+            continue;
+        }
+        let whole = machine(state).scope_of(path)?;
+        if scope == Scope::None {
+            // The standalone files of these styles, and the file when it is on.
+            subsets::turn_off(state, os, path, Some(wanted))?;
+            if whole != Scope::None {
+                let left: BTreeSet<u32> = fonts::collection_faces(Path::new(path))
+                    .map(|faces| faces.into_iter().map(|(i, _)| i).filter(|i| !wanted.contains(i)).collect())
+                    .unwrap_or_default();
+                if !left.is_empty() {
+                    remaining.push((path.clone(), left, whole));
+                }
+                files.push(path.clone());
+            }
+        } else if whole != Scope::None {
+            // Already on as a whole.
+            files.push(path.clone());
+        } else {
+            let plan = subsets::plan(state, path, wanted)?;
+            if plan.values().any(|file| file == path) {
+                // Every style comes: the standalone files are not needed any more.
+                subsets::turn_off(state, os, path, None)?;
+            }
+            files.extend(plan.into_values());
+        }
+    }
+    let mut errors = activate_files(state, os, files, scope)?;
+    for (path, left, scope) in remaining {
+        let outcome = subsets::plan(state, &path, &left)
+            .and_then(|plan| plan.into_values().try_for_each(|file| plugin_api::activate_path(state, os, &file, scope)));
+        errors.extend(outcome.err());
+    }
+    activation::finish_batch();
+    Ok(errors)
+}
 
 #[tauri::command]
 fn set_activation(state: State<AppState>, paths: Vec<String>, scope: Scope) -> CmdResult<Vec<String>> {
@@ -991,6 +1057,7 @@ pub fn run() {
             import_paths,
             remove_families,
             set_activation,
+            set_faces_activation,
             use_version,
             remove_version,
             deactivate_all,

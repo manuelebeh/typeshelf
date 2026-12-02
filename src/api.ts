@@ -370,6 +370,9 @@ export const api = {
   importPaths: (paths: string[], copy: boolean) => invoke<ImportSummary>("import_paths", { paths, copy }),
   removeFamilies: (families: string[]) => invoke<string[]>("remove_families", { families }),
   setActivation: (paths: string[], scope: Scope) => invoke<string[]>("set_activation", { paths, scope }),
+  /** Turns styles on or off: the styles of a collection that are not asked for stay as they are. */
+  setFacesActivation: (faces: { path: string; faceIndex: number }[], scope: Scope) =>
+    invoke<string[]>("set_faces_activation", { faces, scope }),
   setStarred: (family: string, starred: boolean) => invoke<void>("set_starred", { family, starred }),
   setNote: (family: string, note: string) => invoke<void>("set_note", { family, note }),
   createCollection: (name: string) => invoke<string>("create_collection", { name }),
