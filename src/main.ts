@@ -25,7 +25,15 @@ import {
   categoryOf,
   emptyFilter,
   filterCount as countFilters,
+  arrangeGroups,
+  matchesField,
+  moveGroup,
+  parseLayout,
+  type FilterLayout,
   matchesSearch,
+  searchFields,
+  SEARCH_FIELDS,
+  type SearchIn,
   searchText,
   parseQuery,
   passesFilter,
@@ -76,6 +84,8 @@ interface Family {
   addedAt: number;
   /** See `searchText`. */
   search: string;
+  /** See `searchFields`. */
+  fields: Record<(typeof SEARCH_FIELDS)[number], string>;
 }
 
 type Activation = "inactive" | "temporary" | "persistent" | "mixed" | "system" | "missing";
@@ -212,6 +222,8 @@ const state = {
   /** Families having each script, format, technology ("script:latin"…) or fine class ("sub:didone"). */
   traitCounts: new Map<string, number>(),
   allScripts: false,
+  /** The filter groups as last drawn, in order: what dragging one moves it among. */
+  filterIds: [] as string[],
   sort: "name" as Sort,
   expanded: new Set<string>(),
   previewText: "",
@@ -299,6 +311,21 @@ const settings = {
   },
   set theme(v: Theme) {
     store("theme", v);
+  },
+  /** The order of the filter groups and the ones pinned in view. */
+  get filterLayout(): FilterLayout {
+    return parseLayout(stored("filterLayout", ""));
+  },
+  set filterLayout(v: FilterLayout) {
+    store("filterLayout", JSON.stringify(v));
+  },
+  /** Where the search looks: "any" or one field of `SEARCH_FIELDS`. */
+  get searchIn(): SearchIn {
+    const v = stored("searchIn", "any");
+    return (SEARCH_FIELDS as readonly string[]).includes(v) ? (v as SearchIn) : "any";
+  },
+  set searchIn(v: SearchIn) {
+    store("searchIn", v);
   },
   get view(): View {
     return stored("view", "grid") === "rows" ? "rows" : "grid";
@@ -515,6 +542,7 @@ function indexFamilies() {
         subclass: rep.traits?.subclass ?? null,
         addedAt: faces.reduce((latest, f) => Math.max(latest, f.addedAt), 0),
         search: familySearch(name, faces),
+        fields: searchFields(faces, state.lib?.notes[name]),
       };
     })
     .sort((a, b) => byName.compare(a.name, b.name));
@@ -618,13 +646,16 @@ const queryOf = (set: SmartSet) => {
   if (!queryCache.has(set.query)) queryCache.set(set.query, parseQuery(set.query));
   return queryCache.get(set.query)!;
 };
+/** Whether the search text is found where the search looks: every field, or the one chosen. */
+const matchesSearchIn = (fam: Family, search: string, field: SearchIn) =>
+  field === "any" ? matchesSearch(fam.search, search) : matchesField(fam.fields, search, field);
 const smartSet = (id: string) => state.lib?.smartSets.find((s) => s.id === id);
 
 /** Smart sets are evaluated live; a query never points at another set (see parseQuery). */
 function inSmartSet(family: Family, id: string): boolean {
   const set = smartSet(id);
   const query = set && queryOf(set);
-  return !!query && matches(family, query.scope) && passes(family, query.filter) && matchesSearch(family.search, query.search);
+  return !!query && matches(family, query.scope) && passes(family, query.filter) && matchesSearchIn(family, query.search, query.field);
 }
 
 const facts = (family: Family) => ({ faces: family.faces, starred: family.starred, active: isActive(family) });
@@ -663,7 +694,7 @@ const inSidebar = (fam: Family) =>
 
 function visibleFamilies(): Family[] {
   const list = state.families.filter(
-    (fam) => inSidebar(fam) && passes(fam, state.filter) && matchesSearch(fam.search, state.search),
+    (fam) => inSidebar(fam) && passes(fam, state.filter) && matchesSearchIn(fam, state.search, settings.searchIn),
   );
   // The families are already in name order.
   if (state.sort === "name-desc") list.reverse();
@@ -1242,7 +1273,8 @@ async function editExistingTag(tag: Tag) {
 const canSaveSmartSet = () =>
   !isGoogle() && !isInsights() && !state.sidebar.startsWith("set:") && (filterCount() > 0 || !!state.search.trim());
 
-const currentQuery = () => serializeQuery({ scope: state.sidebar, search: state.search, filter: state.filter });
+const currentQuery = () =>
+  serializeQuery({ scope: state.sidebar, search: state.search, field: settings.searchIn, filter: state.filter });
 
 function setSearch(value: string) {
   state.search = value;
@@ -1269,6 +1301,7 @@ function showSmartSetFilters(set: SmartSet) {
   state.sidebar = query.scope;
   state.filter = query.filter;
   setSearch(query.search);
+  settings.searchIn = query.field;
   state.showFilters = true;
   render();
 }
@@ -1604,9 +1637,29 @@ function renderSidebar() {
 
 // ------------------------------------------------------------------ rendering: filters
 
+const searchInLabels = (): Record<SearchIn, string> => ({
+  any: t("All fields"),
+  family: t("Family"),
+  style: t("Style"),
+  ps: t("PostScript name"),
+  designer: t("Designer"),
+  foundry: t("Foundry"),
+  note: t("Note"),
+});
+
+/** The button that chooses where the search looks: lit when it is limited to one field. */
+function renderSearchIn() {
+  const button = $("#search-in");
+  button.hidden = isGoogle();
+  button.classList.toggle("on", settings.searchIn !== "any");
+  button.title = `${t("Search in")}: ${searchInLabels()[settings.searchIn]}`;
+}
+
 function renderFilterBar() {
+  renderSearchIn();
   const bar = $("#filter-bar");
-  bar.hidden = !state.showFilters;
+  const layout = settings.filterLayout;
+  bar.hidden = !state.showFilters && !(layout.pinned.length && !isGoogle());
   const n = filterCount();
   const button = $("#filter-button");
   button.classList.toggle("on", state.showFilters || n > 0);
@@ -1620,44 +1673,61 @@ function renderFilterBar() {
       .join("")}</div>`;
   const chip = (name: string, value: string, label: string, on: boolean, title = "") =>
     `<button type="button" class="filter-chip${on ? " on" : ""}" data-filter="${name}" data-value="${esc(value)}"${title ? ` title="${esc(title)}"` : ""}>${esc(label)}</button>`;
-  bar.innerHTML = `
-    <div class="filter-group"><span class="filter-label">${t("Status")}</span>${seg("status", f.status, [
+  const groups: Record<string, string> = {
+    status: `<div class="filter-group"><span class="filter-label">${t("Status")}</span>${seg("status", f.status, [
       ["any", t("All")],
       ["active", t("Active")],
       ["temporary", t("Temporary")],
       ["inactive", t("Inactive")],
-    ])}</div>
-    <div class="filter-group"><span class="filter-label">${t("Source")}</span>${seg("source", f.source, [
+    ])}</div>`,
+    source: `<div class="filter-group"><span class="filter-label">${t("Source")}</span>${seg("source", f.source, [
       ["any", t("All")],
       ["system", t("System")],
       ["library", t("Imported")],
-    ])}</div>
-    <div class="filter-group"><span class="filter-label">${t("Classification")}</span>
+    ])}</div>`,
+    class: `<div class="filter-group"><span class="filter-label">${t("Classification")}</span>
       ${Object.entries(classLabels())
         .filter(([k]) => state.families.some((fam) => fam.classification === k))
         .map(([k, l]) => chip("class", k, l, f.classes.has(k)))
         .join("")}
-    </div>
-    ${subclassGroup(chip)}
-    <div class="filter-group"><span class="filter-label">${t("Properties")}</span>
+    </div>`,
+    subclasses: subclassGroup(chip),
+    properties: `<div class="filter-group"><span class="filter-label">${t("Properties")}</span>
       ${chip("variable", "1", t("Variable fonts"), f.variable)}
       ${chip("mono", "1", t("Monospaced"), f.mono)}
       ${chip("italic", "1", t("With italic"), f.italic)}
-    </div>
-    ${rangeGroup("weight", t("Weight"), f.weight, WEIGHT_SCALE, 100, [
+    </div>`,
+    weight: rangeGroup("weight", t("Weight"), f.weight, WEIGHT_SCALE, 100, [
       ["light", t("Light")],
       ["regular", t("Regular")],
       ["bold", t("Bold")],
-    ])}
-    ${rangeGroup("width", t("Width"), f.width, WIDTH_SCALE, 1, [
+    ]),
+    width: rangeGroup("width", t("Width"), f.width, WIDTH_SCALE, 1, [
       ["narrow", t("Narrow")],
       ["normal", t("Normal")],
       ["wide", t("Wide")],
-    ])}
-    ${traitGroups(chip)}
-    ${featureGroup(chip)}
-    ${canSaveSmartSet() ? `<button type="button" class="filter-chip" data-filter="save">${t("Save as smart set…")}</button>` : ""}
-    ${n ? `<button type="button" class="link" data-filter="reset">${t("Reset")}</button>` : ""}`;
+    ]),
+    ...traitGroups(chip),
+    features: featureGroup(chip),
+  };
+  const ids = Object.keys(groups).filter((id) => groups[id]);
+  state.filterIds = ids;
+  // Collapsed, the bar only holds the pinned groups.
+  const shown = arrangeGroups(ids, layout).filter((id) => state.showFilters || layout.pinned.includes(id));
+  const arranged = layout.order.length > 0 || layout.pinned.length > 0;
+  bar.innerHTML = `
+    ${shown.map((id) => groupControls(id, groups[id], layout.pinned.includes(id))).join("")}
+    ${state.showFilters && canSaveSmartSet() ? `<button type="button" class="filter-chip" data-filter="save">${t("Save as smart set…")}</button>` : ""}
+    ${n ? `<button type="button" class="link" data-filter="reset">${t("Reset")}</button>` : ""}
+    ${state.showFilters && arranged ? `<button type="button" class="link" data-filter="resetLayout">${t("Reset the layout")}</button>` : ""}`;
+}
+
+/** Marks a group with its id and puts a pin and a grip after its label. */
+function groupControls(id: string, html: string, pinned: boolean): string {
+  const controls = `<button type="button" class="filter-pin${pinned ? " on" : ""}" data-filter="pin" data-value="${id}" title="${esc(pinned ? t("Unpin") : t("Keep in view"))}" aria-label="${esc(pinned ? t("Unpin") : t("Keep in view"))}" aria-pressed="${pinned}">${icon("pin", 12)}</button><span class="filter-grip" draggable="true" data-drag="${id}" title="${esc(t("Drag to reorder"))}">⠿</span>`;
+  return html
+    .replace(/^(\s*)<div /, `$1<div data-group="${id}" `)
+    .replace(/(<span class="filter-label">[^<]*<\/span>)/, `$1${controls}`);
 }
 
 type RangeName = "weight" | "width" | "styles";
@@ -1718,7 +1788,7 @@ function subclassGroup(chip: Chip) {
 }
 
 /** x-height, contrast, figures, slant, scripts, format, technology, tags and the number of styles. */
-function traitGroups(chip: Chip) {
+function traitGroups(chip: Chip): Record<string, string> {
   const f = state.filter;
   const scripts = scriptLabels();
   const byCount = Object.keys(scripts).sort(
@@ -1728,20 +1798,25 @@ function traitGroups(chip: Chip) {
   const shown = state.allScripts ? present : present.filter((s, i) => i < SCRIPTS_SHOWN || f.scripts.has(s));
   const scriptChips = Object.fromEntries(shown.map((s) => [s, scripts[s]]));
   const tags = Object.fromEntries((state.lib?.tags ?? []).map((tag) => [tag.id, tag.name]));
-  return `${traitGroup(chip, t("x-height"), "xHeight", levelLabels())}
-    ${traitGroup(chip, t("Contrast"), "contrast", levelLabels())}
-    ${traitGroup(chip, t("Figures"), "figures", figureLabels())}
-    ${traitGroup(chip, t("Slant"), "slant", slantLabels())}
-    ${traitGroup(chip, t("Writing system"), "scripts", scriptChips, "script", shown)}
-    ${present.length > SCRIPTS_SHOWN ? `<button type="button" class="link" data-filter="allScripts">${state.allScripts ? t("Fewer") : t("More scripts…")}</button>` : ""}
-    ${traitGroup(chip, t("Format"), "formats", formatLabels(), "format")}
-    ${traitGroup(chip, t("Technology"), "technologies", technologyLabels(), "tech")}
-    ${rangeGroup("styles", t("Styles"), f.styles, STYLES_SCALE, 1, [
+  const more =
+    present.length > SCRIPTS_SHOWN
+      ? `<button type="button" class="link" data-filter="allScripts">${state.allScripts ? t("Fewer") : t("More scripts…")}</button>`
+      : "";
+  return {
+    xHeight: traitGroup(chip, t("x-height"), "xHeight", levelLabels()),
+    contrast: traitGroup(chip, t("Contrast"), "contrast", levelLabels()),
+    figures: traitGroup(chip, t("Figures"), "figures", figureLabels()),
+    slant: traitGroup(chip, t("Slant"), "slant", slantLabels()),
+    scripts: traitGroup(chip, t("Writing system"), "scripts", scriptChips, "script", shown) + more,
+    formats: traitGroup(chip, t("Format"), "formats", formatLabels(), "format"),
+    technologies: traitGroup(chip, t("Technology"), "technologies", technologyLabels(), "tech"),
+    styles: rangeGroup("styles", t("Styles"), f.styles, STYLES_SCALE, 1, [
       ["single", t("One style")],
       ["few", t("2–6")],
       ["many", t("7 or more")],
-    ])}
-    ${traitGroup(chip, t("Tags"), "tags", tags)}`;
+    ]),
+    tags: traitGroup(chip, t("Tags"), "tags", tags),
+  };
 }
 
 /** Features a designer picks come first; the layout plumbing most fonts carry comes last. */
@@ -2785,7 +2860,10 @@ async function saveNote() {
   if (note) state.lib.notes[draft.family] = note;
   else delete state.lib.notes[draft.family];
   const fam = familyByKey(draft.family);
-  if (fam) fam.search = familySearch(fam.name, fam.faces);
+  if (fam) {
+    fam.search = familySearch(fam.name, fam.faces);
+    fam.fields = searchFields(fam.faces, state.lib?.notes[fam.name]);
+  }
   counts.clear();
 }
 
@@ -3593,6 +3671,11 @@ function applyFilter(name: string, value: string) {
   } else if (name === "feature") f.features.has(value) ? f.features.delete(value) : f.features.add(value);
   else if (name === "allFeatures") state.allFeatures = !state.allFeatures;
   else if (name === "allScripts") state.allScripts = !state.allScripts;
+  else if (name === "pin") {
+    const layout = settings.filterLayout;
+    layout.pinned = layout.pinned.includes(value) ? layout.pinned.filter((id) => id !== value) : [...layout.pinned, value];
+    settings.filterLayout = layout;
+  } else if (name === "resetLayout") settings.filterLayout = { order: [], pinned: [] };
   else if ((SET_FILTERS as readonly string[]).includes(name)) {
     const wanted = f[name as SetFilter];
     wanted.has(value) ? wanted.delete(value) : wanted.add(value);
@@ -3903,6 +3986,29 @@ function wire() {
     const el = target.closest<HTMLElement>("[data-filter]");
     if (el) applyFilter(el.dataset.filter!, el.dataset.value ?? "");
   });
+  let draggedGroup: string | null = null;
+  const bar = $("#filter-bar");
+  bar.addEventListener("dragstart", (e) => {
+    const grip = (e.target as HTMLElement).closest<HTMLElement>("[data-drag]");
+    if (!grip) return;
+    draggedGroup = grip.dataset.drag!;
+    e.dataTransfer?.setData("text/plain", draggedGroup);
+    if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+  });
+  bar.addEventListener("dragover", (e) => {
+    if (draggedGroup && (e.target as HTMLElement).closest("[data-group]")) e.preventDefault();
+  });
+  bar.addEventListener("drop", (e) => {
+    const over = (e.target as HTMLElement).closest<HTMLElement>("[data-group]")?.dataset.group;
+    if (!draggedGroup || !over) return;
+    e.preventDefault();
+    const layout = settings.filterLayout;
+    layout.order = moveGroup(arrangeGroups(state.filterIds, layout), draggedGroup, over);
+    settings.filterLayout = layout;
+    draggedGroup = null;
+    renderList();
+  });
+  bar.addEventListener("dragend", () => (draggedGroup = null));
   $("#filter-bar").addEventListener("input", (e) => {
     const input = e.target as HTMLInputElement;
     if (input.dataset.range) applyRange(input);
@@ -3917,6 +4023,18 @@ function wire() {
     state.showFilters = !state.showFilters;
     renderList();
   });
+  $("#search-in").addEventListener("click", (e) =>
+    menuBelow(
+      e.currentTarget as HTMLElement,
+      (Object.entries(searchInLabels()) as [SearchIn, string][]).map(([key, label]) => ({
+        label: `${settings.searchIn === key ? "✓" : "  "} ${label}`,
+        action: () => {
+          settings.searchIn = key;
+          renderList();
+        },
+      })),
+    ),
+  );
   $("#sort-button").addEventListener("click", (e) =>
     menuBelow(
       e.currentTarget as HTMLElement,

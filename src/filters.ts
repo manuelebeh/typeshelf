@@ -191,6 +191,63 @@ export function searchText(faces: Face[]): string {
   return [...values].join("\n");
 }
 
+/** The fields a search can be limited to. */
+export const SEARCH_FIELDS = ["family", "style", "ps", "designer", "foundry", "note"] as const;
+export type SearchField = (typeof SEARCH_FIELDS)[number];
+export type SearchIn = SearchField | "any";
+
+/** Where the filter groups sit: the order the user chose and the ones kept in view. */
+export interface FilterLayout {
+  order: string[];
+  pinned: string[];
+}
+
+/** The groups in the order to show them: pinned ones first, then the chosen order; groups never placed keep their place at the end. */
+export function arrangeGroups(ids: string[], layout: FilterLayout): string[] {
+  const rank = (id: string) => {
+    const i = layout.order.indexOf(id);
+    return i < 0 ? layout.order.length + ids.indexOf(id) : i;
+  };
+  const sorted = [...ids].sort((a, b) => rank(a) - rank(b));
+  return [...sorted.filter((id) => layout.pinned.includes(id)), ...sorted.filter((id) => !layout.pinned.includes(id))];
+}
+
+/** `ids` with `from` moved to just before `to`. */
+export function moveGroup(ids: string[], from: string, to: string): string[] {
+  if (from === to || !ids.includes(from) || !ids.includes(to)) return ids;
+  const rest = ids.filter((id) => id !== from);
+  rest.splice(rest.indexOf(to), 0, from);
+  return rest;
+}
+
+/** Reads a stored layout; anything malformed is dropped. */
+export function parseLayout(json: string | null): FilterLayout {
+  try {
+    const raw = JSON.parse(json ?? "");
+    const list = (v: unknown) => (Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === "string"))] : []);
+    return { order: list(raw?.order), pinned: list(raw?.pinned) };
+  } catch {
+    return { order: [], pinned: [] };
+  }
+}
+
+/** One text per field, like [`searchText`] (one line per distinct value, lowercased). */
+export function searchFields(faces: Face[], note?: string): Record<SearchField, string> {
+  const lines = (pick: (f: Face) => string | null) => [...new Set(faces.map(pick).filter((v): v is string => !!v).map((v) => v.toLowerCase()))].join("\n");
+  return {
+    family: lines((f) => f.family),
+    style: lines((f) => f.style),
+    ps: lines((f) => f.psName),
+    designer: lines((f) => f.designer),
+    foundry: lines((f) => f.manufacturer),
+    note: note?.toLowerCase() ?? "",
+  };
+}
+
+/** Like [`matchesSearch`], but only in one field. */
+export const matchesField = (fields: Record<SearchField, string>, search: string, field: SearchField) =>
+  matchesSearch(fields[field], search);
+
 /** `text` comes from [`searchText`]. A trimmed search holds no line break, so it stays within one value. */
 export function matchesSearch(text: string, search: string): boolean {
   const q = search.trim().toLowerCase();
@@ -202,13 +259,16 @@ export interface Query {
   /** Sidebar key ("all", "col:…", "tag:…"); never another smart set. */
   scope: string;
   search: string;
+  /** Where the search looks; "any" for every field. */
+  field: SearchIn;
   filter: Filter;
 }
 
-export const serializeQuery = ({ scope, search, filter }: Query): string =>
+export const serializeQuery = ({ scope, search, field, filter }: Query): string =>
   JSON.stringify({
     scope,
     search: search.trim(),
+    field,
     filter: {
       ...filter,
       ...Object.fromEntries(SET_FILTERS.map((name) => [name, [...filter[name]]])),
@@ -230,6 +290,7 @@ export function parseQuery(json: string): Query | null {
     return {
       scope,
       search: typeof raw?.search === "string" ? raw.search : "",
+      field: oneOf(raw?.field, ["any", ...SEARCH_FIELDS], "any"),
       filter: {
         status: oneOf(f.status, ["any", "active", "temporary", "inactive"], "any"),
         source: oneOf(f.source, ["any", "system", "library"], "any"),
