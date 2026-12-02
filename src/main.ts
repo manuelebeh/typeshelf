@@ -4258,11 +4258,11 @@ function wire() {
     },
     true,
   );
-  // Resting on a family with several styles shows them one after the other in its preview.
-  let cycle: { row: HTMLElement; timer: number } | null = null;
+  // Moving across the preview of a family with several styles runs through them, following the pointer.
+  const STYLES_AT_HOVER = 24;
+  let cycle: { row: HTMLElement; faces: Face[]; at: number } | null = null;
   const stopCycle = () => {
     if (!cycle) return;
-    clearInterval(cycle.timer);
     const { row } = cycle;
     cycle = null;
     const fam = familyByKey(row.dataset.family!);
@@ -4277,19 +4277,30 @@ function wire() {
     if (row === (cycle?.row ?? null)) return;
     stopCycle();
     const fam = row && familyByKey(row.dataset.family ?? "");
-    const faces = fam ? fam.faces.filter((f) => f.available) : [];
+    const faces = fam ? fam.faces.filter((f) => f.available).slice(0, STYLES_AT_HOVER) : [];
     if (!row || !fam || faces.length < 2 || designActive() || state.compare || isInsights() || isGoogle() || familyList.moving) return;
-    let at = Math.max(0, faces.indexOf(cardFace(fam)));
-    const timer = window.setInterval(() => {
-      if (familyList.moving) return stopCycle();
-      at = (at + 1) % faces.length;
-      const preview = row.querySelector<HTMLElement>(".preview, .t-preview");
-      if (preview) preview.style.fontFamily = cssFont(faces[at]);
-      const meta = row.querySelector<HTMLElement>(".card-meta");
-      if (meta) meta.textContent = `· ${faces[at].style}`;
-    }, 900);
-    cycle = { row, timer };
+    // Declare and fetch the styles now, so that passing over one does not flash the fallback font.
+    for (const face of faces) void document.fonts.load(`16px ${cssFont(face)}`);
+    cycle = { row, faces, at: Math.max(0, faces.indexOf(cardFace(fam))) };
   });
+  list.addEventListener(
+    "pointermove",
+    (e) => {
+      if (!cycle || familyList.moving) return;
+      const preview = cycle.row.querySelector<HTMLElement>(".preview, .t-preview");
+      if (!preview || !(e.target as HTMLElement).closest(".preview, .t-preview")) return;
+      const box = preview.getBoundingClientRect();
+      if (!box.width) return;
+      const ratio = Math.min(0.999, Math.max(0, (e.clientX - box.left) / box.width));
+      const at = Math.floor(ratio * cycle.faces.length);
+      if (at === cycle.at) return;
+      cycle.at = at;
+      preview.style.fontFamily = cssFont(cycle.faces[at]);
+      const meta = cycle.row.querySelector<HTMLElement>(".card-meta");
+      if (meta) meta.textContent = `· ${cycle.faces[at].style}`;
+    },
+    { passive: true },
+  );
   list.addEventListener("mouseleave", stopCycle);
   list.addEventListener("scroll", stopCycle, { passive: true });
 
