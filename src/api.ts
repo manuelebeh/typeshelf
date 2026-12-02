@@ -317,6 +317,13 @@ export interface PluginApiStatus {
   error: string | null;
 }
 
+export interface HostState {
+  name: string;
+  enabled: boolean;
+  running: boolean;
+  available: boolean;
+}
+
 export interface PluginInstallState {
   id: string;
   name: string;
@@ -472,6 +479,9 @@ export const api = {
   pluginApiStatus: () => invoke<PluginApiStatus>("plugin_api_status"),
   pluginApiConfig: (enabled: boolean, google: boolean, family: boolean, ask: boolean) =>
     invoke<PluginApiStatus>("plugin_api_config", { enabled, google, family, ask }),
+  /** Applications Typeshelf scripts itself (macOS): Pages, Keynote, Word… */
+  hostsStatus: () => invoke<HostState[]>("hosts_status"),
+  hostsConfig: (enabled: string[]) => invoke<HostState[]>("hosts_config", { enabled }),
   pluginsList: () => invoke<PluginInstallState[]>("plugins_list"),
   pluginInstall: (id: string) => invoke<PluginInstallOutcome>("plugin_install", { id }),
   pluginUninstall: (id: string) => invoke<PluginInstallState>("plugin_uninstall", { id }),

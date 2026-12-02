@@ -723,6 +723,9 @@ export const fr: Record<string, string> = {
   "{n} names copied": "{n} noms copiés",
   "Activating…": "Activation…",
   "Could not copy.": "Copie impossible.",
+  "Typeshelf can also work with these applications directly, with no panel to install. macOS asks you to allow it the first time.":
+    "Typeshelf peut aussi travailler directement avec ces applications, sans panneau à installer. macOS vous demande de l'autoriser la première fois.",
+  "Running": "Ouverte",
   "Ask before activating when a document opens": "Demander avant d'activer à l'ouverture d'un document",
   "Auto-activated": "Activées automatiquement",
   "Activate the whole family when a document asks for one style": "Activer toute la famille quand un document demande un seul style",

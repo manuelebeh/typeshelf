@@ -6,6 +6,7 @@ mod documents;
 mod fonts;
 mod formats;
 mod google;
+mod hosts;
 mod insights;
 mod libraries;
 mod library;
@@ -1323,6 +1324,17 @@ fn plugin_api_config(enabled: bool, google: bool, family: bool, ask: bool) -> pl
 }
 
 /// The design applications whose Typeshelf plugin is running.
+/// The applications Typeshelf can script itself, and which of them are turned on.
+#[tauri::command]
+fn hosts_status() -> Vec<hosts::HostState> {
+    hosts::status()
+}
+
+#[tauri::command]
+fn hosts_config(enabled: Vec<String>) -> Vec<hosts::HostState> {
+    hosts::configure(enabled)
+}
+
 #[tauri::command]
 fn bridge_apps() -> Vec<bridge::ConnectedApp> {
     bridge::global().connected(Instant::now())
@@ -1463,6 +1475,7 @@ pub fn run() {
                 system_scan(&handle.state::<AppState>());
             });
             plugin_api::start(app.handle().clone());
+            hosts::start(app.handle().clone());
             libraries::watch(app.handle().clone());
             Ok(())
         })
@@ -1525,6 +1538,8 @@ pub fn run() {
             plugin_install,
             plugin_uninstall,
             bridge_apps,
+            hosts_status,
+            hosts_config,
             bridge_apply,
             bridge_drop,
             bridge_request_selection,

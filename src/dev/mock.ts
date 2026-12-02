@@ -255,6 +255,9 @@ const googleFamilies: GoogleFamily[] = [
   gf("Noto Sans JP", "Sans Serif", weights(100, 900), 15, "2018-03-01", { subsets: ["japanese", "latin"], cjk: true }),
 ];
 
+const demoHosts = ["Pages", "Keynote", "Numbers", "Pixelmator Pro", "Word", "PowerPoint", "Excel"].map((name, i) => ({
+  name, enabled: false, running: i % 3 === 0, available: true,
+}));
 const demoPlugins: PluginInstallState[] = [
   { id: "photoshop", name: "Photoshop", state: "installed", appFound: true, appRunning: false },
   { id: "illustrator", name: "Illustrator", state: "outdated", appFound: true, appRunning: true },
@@ -364,6 +367,8 @@ const commands: Record<string, (a: any) => unknown> = {
   font_preferences: () => null,
   plugin_api_config: ({ enabled }: { enabled: boolean }) => ({ port: 47391, enabled, listening: true, error: null }),
   plugins_list: () => demoPlugins,
+  hosts_status: () => demoHosts,
+  hosts_config: ({ enabled }: { enabled: string[] }) => demoHosts.map((h) => ({ ...h, enabled: enabled.includes(h.name) })),
   plugin_install: ({ id }: { id: string }) => {
     const plugin = demoPlugins.find((p) => p.id === id)!;
     plugin.state = "installed";
