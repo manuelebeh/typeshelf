@@ -1560,6 +1560,19 @@ const sizeOf = (bytes: number) =>
 
 // ------------------------------------------------------------------ data refresh & actions
 
+/** Gives the menu bar (macOS) its texts in the interface language. */
+function configureMenu() {
+  const labels: Record<string, string> = {
+    "title:file": t("File"),
+    "title:fonts": t("Fonts"),
+    "title:view": t("View"),
+  };
+  for (const s of SHORTCUTS) labels[s.id] = t(s.label);
+  void api.setMenuLabels(labels).catch(() => {
+    /* not running inside Tauri */
+  });
+}
+
 /** The collections and tags a new library starts with, named in the interface language (English name → name). */
 function defaultNames(): Record<string, string> {
   return {
@@ -5405,6 +5418,7 @@ function wire() {
   $<HTMLSelectElement>("#setting-language").addEventListener("change", async (e) => {
     settings.language = (e.target as HTMLSelectElement).value as Language;
     await applyLanguage();
+    configureMenu();
     syncSettings();
     showSettingsTab(settingsDialog.querySelector<HTMLElement>("[data-settings-tab].on")?.dataset.settingsTab ?? "general");
     syncGoogleStatus();
@@ -5884,6 +5898,10 @@ async function start() {
   configurePlugins();
   configureHosts();
   void configureTray();
+  configureMenu();
+  listen<string>("menu-action", (e) => runShortcut(e.payload)).catch(() => {
+    /* not running inside Tauri */
+  });
   void configureGlobalShortcut();
   listen("focus-search", () => $<HTMLInputElement>("#search").focus()).catch(() => {
     /* not running inside Tauri */
