@@ -51,7 +51,12 @@ fn show(state: &AppState, library: OpenLibrary) -> CmdResult<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub fn create(state: &AppState, path: PathBuf) -> CmdResult<()> {
+    create_named(state, path, &Default::default())
+}
+
+pub fn create_named(state: &AppState, path: PathBuf, names: &manage::Names) -> CmdResult<()> {
     let path = match path.extension() {
         Some(e) if e == manifest::EXTENSION => path,
         _ => {
@@ -60,7 +65,7 @@ pub fn create(state: &AppState, path: PathBuf) -> CmdResult<()> {
             PathBuf::from(name)
         }
     };
-    let library = manage::create(&state.data_dir, &machine(state), &path, now())?;
+    let library = manage::create_named(&state.data_dir, &machine(state), &path, now(), names)?;
     show(state, library)
 }
 
@@ -393,8 +398,8 @@ pub async fn list_libraries(app: AppHandle) -> CmdResult<Vec<LibraryInfo>> {
 }
 
 #[tauri::command]
-pub async fn create_library(app: AppHandle, path: String) -> CmdResult<()> {
-    blocking(app, move |state| create(state, PathBuf::from(path))).await
+pub async fn create_library(app: AppHandle, path: String, names: Option<manage::Names>) -> CmdResult<()> {
+    blocking(app, move |state| create_named(state, PathBuf::from(path), &names.unwrap_or_default())).await
 }
 
 #[tauri::command]

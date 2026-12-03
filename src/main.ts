@@ -1560,6 +1560,23 @@ const sizeOf = (bytes: number) =>
 
 // ------------------------------------------------------------------ data refresh & actions
 
+/** The collections and tags a new library starts with, named in the interface language (English name → name). */
+function defaultNames(): Record<string, string> {
+  return {
+    Projects: t("Projects"),
+    "Brand identity": t("Brand identity"),
+    "Web & screens": t("Web & screens"),
+    "To try": t("To try"),
+    Headings: t("Headings"),
+    "Body text": t("Body text"),
+    Handwritten: t("Handwritten"),
+    Fancy: t("Fancy"),
+    Variable: t("Variable"),
+    Monospace: t("Monospace"),
+    "Script & calligraphy": t("Script & calligraphy"),
+  };
+}
+
 async function reload() {
   try {
     [state.lib, state.libraries] = await Promise.all([api.loadLibrary(), api.listLibraries()]);
@@ -1968,7 +1985,7 @@ async function libraryChange(change: () => Promise<unknown>, success?: string) {
 
 async function newLibrary() {
   const path = await save({ title: t("New library"), defaultPath: `${t("My library")}.typeshelf` });
-  if (path) await libraryChange(() => api.createLibrary(path));
+  if (path) await libraryChange(() => api.createLibrary(path, defaultNames()));
 }
 
 async function openLibraryPath(path: string) {
@@ -5861,6 +5878,8 @@ async function start() {
   hydrateIcons();
   wire();
   wireGuide();
+  // A library made before the language was known (or in English) gets its default names translated once.
+  await api.localizeDefaults(defaultNames()).catch(() => 0);
   await reload();
   // Someone whose library already holds fonts does not need the guide.
   if (!settings.onboarded) {

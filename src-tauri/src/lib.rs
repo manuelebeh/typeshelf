@@ -1038,6 +1038,39 @@ fn update_tag(state: State<AppState>, id: String, name: String, color: String, r
     session.commit(vec![Op::TagSave { id, name: name.trim().into(), color, rule, created_at: existing.created_at }])
 }
 
+/// A library that has not been used yet still has its default collections and tags in English:
+/// they take the names of the interface's language. Names the person chose, and any library
+/// that already holds fonts, are left alone. Returns how many were renamed.
+#[tauri::command]
+fn localize_defaults(state: State<AppState>, names: std::collections::BTreeMap<String, String>) -> CmdResult<usize> {
+    let library = current(&state);
+    let mut session = library.lock();
+    if !session.faces()?.is_empty() {
+        return Ok(0);
+    }
+    let wanted = |english: &str| names.get(english).map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && n != english);
+    let mut ops = Vec::new();
+    for c in session.collections()? {
+        if library::DEFAULT_COLLECTIONS.contains(&c.name.as_str()) {
+            if let Some(name) = wanted(&c.name) {
+                ops.push(Op::CollectionRename { id: c.id, name });
+            }
+        }
+    }
+    for t in session.tags()? {
+        if library::DEFAULT_TAGS.contains(&t.name.as_str()) {
+            if let Some(name) = wanted(&t.name) {
+                ops.push(Op::TagSave { id: t.id, name, color: t.color, rule: t.rule, created_at: t.created_at });
+            }
+        }
+    }
+    let renamed = ops.len();
+    if renamed > 0 {
+        session.commit(ops)?;
+    }
+    Ok(renamed)
+}
+
 #[tauri::command]
 fn delete_tag(state: State<AppState>, id: String) -> CmdResult<()> {
     commit(&state, Op::TagDelete { id })
@@ -1619,6 +1652,7 @@ pub fn run() {
             take_pending_import,
             libraries::list_libraries,
             libraries::create_library,
+            localize_defaults,
             libraries::open_library,
             libraries::switch_library,
             libraries::move_library,

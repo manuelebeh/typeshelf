@@ -747,4 +747,12 @@ export const esES: Record<string, string> = {
   "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?": "{n} fuentes Type 1 se convertirán a OpenType para importarlas. La conversión conserva los contornos y los nombres, pero pierde el hinting, por lo que el texto puede verse menos nítido en pantalla. ¿Convertirlas?",
   "Convert": "Convertir",
   "Skip them": "Omitirlas",
+  "Projects": "Proyectos",
+  "Brand identity": "Identidad de marca",
+  "Web & screens": "Web y pantallas",
+  "To try": "Para probar",
+  "Headings": "Titulares",
+  "Body text": "Texto de cuerpo",
+  "Fancy": "De fantasía",
+  "Script & calligraphy": "Script y caligrafía",
 };

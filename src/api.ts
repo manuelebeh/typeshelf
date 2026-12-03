@@ -437,7 +437,9 @@ export const api = {
   trashCopies: (paths: string[]) => invoke<string[]>("trash_copies", { paths }),
   loadLibrary: () => invoke<Library>("load_library"),
   listLibraries: () => invoke<LibraryInfo[]>("list_libraries"),
-  createLibrary: (path: string) => invoke<void>("create_library", { path }),
+  createLibrary: (path: string, names: Record<string, string>) => invoke<void>("create_library", { path, names }),
+  /** Rename the default collections and tags of a still-empty library into the interface language. */
+  localizeDefaults: (names: Record<string, string>) => invoke<number>("localize_defaults", { names }),
   openLibrary: (path: string, asCopy: boolean) => invoke<OpenOutcome>("open_library", { path, asCopy }),
   switchLibrary: (id: string) => invoke<void>("switch_library", { id }),
   moveLibrary: (id: string, parent: string) => invoke<void>("move_library", { id, parent }),

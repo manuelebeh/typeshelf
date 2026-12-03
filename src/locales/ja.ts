@@ -747,4 +747,12 @@ export const ja: Record<string, string> = {
   "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?": "Type 1 フォント {n} 個を、読み込むために OpenType に変換します。変換ではアウトラインと名前は保持されますが、ヒンティングは失われるため、画面上の文字が少しくっきりしなくなることがあります。変換しますか？",
   "Convert": "変換",
   "Skip them": "スキップ",
+  "Projects": "プロジェクト",
+  "Brand identity": "ブランドアイデンティティ",
+  "Web & screens": "ウェブ＆画面",
+  "To try": "試用候補",
+  "Headings": "見出し",
+  "Body text": "本文",
+  "Fancy": "装飾",
+  "Script & calligraphy": "スクリプト＆カリグラフィ",
 };
