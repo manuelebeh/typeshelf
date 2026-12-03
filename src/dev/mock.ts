@@ -461,6 +461,7 @@ const commands: Record<string, (a: any) => unknown> = {
     show(id);
   },
   localize_defaults: () => 0,
+  set_menu_labels: () => undefined,
   open_library: () => ({ duplicateOf: null }),
   switch_library: ({ id }: { id: string }) => show(id),
   move_library: ({ id, parent }: { id: string; parent: string }) =>

@@ -439,6 +439,8 @@ export const api = {
   listLibraries: () => invoke<LibraryInfo[]>("list_libraries"),
   createLibrary: (path: string, names: Record<string, string>) => invoke<void>("create_library", { path, names }),
   /** Rename the default collections and tags of a still-empty library into the interface language. */
+  /** The texts of the menu bar (macOS), in the interface language. */
+  setMenuLabels: (labels: Record<string, string>) => invoke<void>("set_menu_labels", { labels }),
   localizeDefaults: (names: Record<string, string>) => invoke<number>("localize_defaults", { names }),
   openLibrary: (path: string, asCopy: boolean) => invoke<OpenOutcome>("open_library", { path, asCopy }),
   switchLibrary: (id: string) => invoke<void>("switch_library", { id }),

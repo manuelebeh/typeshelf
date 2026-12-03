@@ -11,6 +11,8 @@ mod insights;
 mod libraries;
 mod library;
 mod machine;
+#[cfg(target_os = "macos")]
+mod menu;
 mod migrate_from;
 mod model;
 mod plugin_api;
@@ -1071,6 +1073,15 @@ fn localize_defaults(state: State<AppState>, names: std::collections::BTreeMap<S
     Ok(renamed)
 }
 
+/// The texts of the menu bar in the language of the window (macOS; elsewhere there is none to change).
+#[tauri::command]
+fn set_menu_labels(app: tauri::AppHandle, labels: std::collections::BTreeMap<String, String>) {
+    #[cfg(target_os = "macos")]
+    menu::set(&app, &labels);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, labels);
+}
+
 #[tauri::command]
 fn delete_tag(state: State<AppState>, id: String) -> CmdResult<()> {
     commit(&state, Op::TagDelete { id })
@@ -1610,6 +1621,8 @@ pub fn run() {
             let state = app.state::<AppState>();
             let icon = tray::wanted(&state.data_dir);
             tray::start(app.handle());
+            #[cfg(target_os = "macos")]
+            menu::start(app.handle());
             if icon && tray::started_hidden() {
                 tray::hide(app.handle());
             } else if let Some(window) = app.get_webview_window("main") {
@@ -1653,6 +1666,7 @@ pub fn run() {
             libraries::list_libraries,
             libraries::create_library,
             localize_defaults,
+            set_menu_labels,
             libraries::open_library,
             libraries::switch_library,
             libraries::move_library,
