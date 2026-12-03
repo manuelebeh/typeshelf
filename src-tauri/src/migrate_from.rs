@@ -21,7 +21,9 @@ const MANAGERS: &[Manager] = &[
     Manager {
         id: "fontexplorer",
         name: "FontExplorer X",
-        homes: &["Library/Application Support/Linotype/FontExplorer X", "Library/Application Support/FontExplorer X"],
+        // The `.fexdb` backups live in Application Support; the managed fonts are often in a "Font Library"
+        // folder of the home folder (a migration guide of another manager says so; not seen here).
+        homes: &["Library/Application Support/Linotype/FontExplorer X", "Library/Application Support/FontExplorer X", "Font Library"],
     },
 ];
 
@@ -148,9 +150,13 @@ mod tests {
         touch(&home.join("Library/Extensis/Suitcase Fusion/Vault/notes.txt"));
         // FontExplorer X: a store without fonts is not offered.
         touch(&home.join("Library/Application Support/FontExplorer X/library.fexdb"));
+        touch(&home.join("Font Library/Roman/Alpha.otf"));
         let found = find(&home);
-        assert_eq!(found.len(), 1);
+        assert_eq!(found.len(), 2);
         assert_eq!(found[0].id, "suitcase");
+        assert_eq!(found[1].id, "fontexplorer");
+        assert_eq!(found[1].fonts, 1);
+        let found = &found[..1];
         assert_eq!(found[0].fonts, 2);
         assert!(!found[0].more);
         let _ = std::fs::remove_dir_all(&home);
