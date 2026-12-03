@@ -747,4 +747,12 @@ export const ptBR: Record<string, string> = {
   "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?": "{n} fontes Type 1 serão convertidas para OpenType para serem importadas. A conversão mantém os contornos e os nomes, mas perde o hinting, então o texto pode ficar menos nítido na tela. Convertê-las?",
   "Convert": "Converter",
   "Skip them": "Ignorá-las",
+  "Projects": "Projetos",
+  "Brand identity": "Identidade de marca",
+  "Web & screens": "Web e telas",
+  "To try": "Para testar",
+  "Headings": "Títulos",
+  "Body text": "Texto corrido",
+  "Fancy": "Fantasia",
+  "Script & calligraphy": "Script e caligrafia",
 };

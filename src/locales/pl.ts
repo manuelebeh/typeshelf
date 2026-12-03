@@ -786,4 +786,12 @@ export const pl: Record<string, string> = {
   "Convert": "Konwertuj",
   "Skip them": "Pomiń",
   "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?|few": "{n} czcionki Type 1 zostaną przekonwertowane na OpenType, aby je zaimportować. Konwersja zachowuje kontury i nazwy, ale traci hinting, więc tekst na ekranie może wyglądać mniej wyraźnie. Przekonwertować?",
+  "Projects": "Projekty",
+  "Brand identity": "Identyfikacja marki",
+  "Web & screens": "Web i ekrany",
+  "To try": "Do wypróbowania",
+  "Headings": "Nagłówki",
+  "Body text": "Tekst podstawowy",
+  "Fancy": "Ozdobne",
+  "Script & calligraphy": "Pismo odręczne i kaligrafia",
 };

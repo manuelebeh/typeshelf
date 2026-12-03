@@ -396,13 +396,24 @@ pub fn face_data(f: &Face, file: FileRef) -> FaceData {
     }
 }
 
-/// The collections and tags a brand-new library starts from.
+/// The English names of the collections and tags a brand-new library starts from.
+pub const DEFAULT_COLLECTIONS: [&str; 4] = ["Projects", "Brand identity", "Web & screens", "To try"];
+pub const DEFAULT_TAGS: [&str; 7] = ["Headings", "Body text", "Handwritten", "Fancy", "Variable", "Monospace", "Script & calligraphy"];
+
+/// The collections and tags a brand-new library starts from, in English.
+#[cfg(test)]
 pub fn default_ops(now: i64) -> Vec<Op> {
+    default_ops_in(now, &std::collections::BTreeMap::new())
+}
+
+/// The same, with the names the interface gives them in its language (English name → name).
+pub fn default_ops_in(now: i64, names: &std::collections::BTreeMap<String, String>) -> Vec<Op> {
     let id = || uuid::Uuid::new_v4().to_string();
-    let mut ops: Vec<Op> = ["Projects", "Brand identity", "Web & screens", "To try"]
+    let named = |english: &str| names.get(english).map(|n| n.trim()).filter(|n| !n.is_empty()).unwrap_or(english).to_string();
+    let mut ops: Vec<Op> = DEFAULT_COLLECTIONS
         .iter()
         .zip(now..)
-        .map(|(name, created_at)| Op::CollectionCreate { id: id(), name: name.to_string(), created_at })
+        .map(|(name, created_at)| Op::CollectionCreate { id: id(), name: named(name), created_at })
         .collect();
     let rule = |field: &str, op: &str, value: &str| {
         format!(r#"{{"match":"all","conditions":[{{"field":"{field}","op":"{op}","value":"{value}"}}]}}"#)
@@ -418,7 +429,7 @@ pub fn default_ops(now: i64) -> Vec<Op> {
     ];
     ops.extend(tags.into_iter().zip(now..).map(|((name, color, rule), created_at)| Op::TagSave {
         id: id(),
-        name: name.into(),
+        name: named(name),
         color: color.into(),
         rule,
         created_at,
@@ -430,6 +441,29 @@ pub fn default_ops(now: i64) -> Vec<Op> {
 pub(crate) mod tests {
     use super::*;
     use crate::model::Face;
+
+    fn names_of(ops: &[Op]) -> Vec<String> {
+        ops.iter()
+            .map(|op| match op {
+                Op::CollectionCreate { name, .. } | Op::TagSave { name, .. } => name.clone(),
+                _ => String::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn default_names_follow_the_language_and_fall_back_to_english() {
+        let english = names_of(&default_ops(1));
+        assert_eq!(english.len(), DEFAULT_COLLECTIONS.len() + DEFAULT_TAGS.len());
+        assert_eq!(english[0], "Projects");
+        let mut fr = std::collections::BTreeMap::new();
+        fr.insert("Projects".to_string(), "Projets".to_string());
+        fr.insert("Fancy".to_string(), "  ".to_string());
+        let french = names_of(&default_ops_in(1, &fr));
+        assert_eq!(french[0], "Projets");
+        // A blank translation never produces a nameless collection or tag.
+        assert_eq!(french[1..], english[1..]);
+    }
 
     /// A package that several pretend computers write into.
     pub(super) struct Shared {

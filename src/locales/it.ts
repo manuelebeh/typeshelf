@@ -747,4 +747,12 @@ export const it: Record<string, string> = {
   "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?": "{n} font Type 1 verranno convertiti in OpenType per essere importati. La conversione mantiene i contorni e i nomi, ma perde l'hinting, quindi il testo può risultare meno nitido sullo schermo. Convertirli?",
   "Convert": "Converti",
   "Skip them": "Ignorali",
+  "Projects": "Progetti",
+  "Brand identity": "Identità di marca",
+  "Web & screens": "Web e schermi",
+  "To try": "Da provare",
+  "Headings": "Titoli",
+  "Body text": "Testo corrente",
+  "Fancy": "Fantasia",
+  "Script & calligraphy": "Script e calligrafia",
 };

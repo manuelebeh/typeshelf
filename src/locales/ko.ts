@@ -747,4 +747,12 @@ export const ko: Record<string, string> = {
   "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?": "Type 1 폰트 {n}개를 가져오기 위해 OpenType으로 변환합니다. 변환해도 윤곽선과 이름은 유지되지만 힌팅이 사라져 화면의 글자가 덜 선명해 보일 수 있습니다. 변환할까요?",
   "Convert": "변환",
   "Skip them": "건너뛰기",
+  "Projects": "프로젝트",
+  "Brand identity": "브랜드 아이덴티티",
+  "Web & screens": "웹 및 화면",
+  "To try": "써볼 것",
+  "Headings": "제목",
+  "Body text": "본문",
+  "Fancy": "장식체",
+  "Script & calligraphy": "스크립트 및 캘리그래피",
 };

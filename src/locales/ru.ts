@@ -786,4 +786,12 @@ export const ru: Record<string, string> = {
   "Convert": "Преобразовать",
   "Skip them": "Пропустить",
   "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?|few": "{n} шрифта Type 1 будут преобразованы в OpenType для импорта. Преобразование сохраняет контуры и названия, но теряет хинтинг, поэтому текст на экране может выглядеть менее чётким. Преобразовать?",
+  "Projects": "Проекты",
+  "Brand identity": "Фирменный стиль",
+  "Web & screens": "Веб и экраны",
+  "To try": "На пробу",
+  "Headings": "Заголовки",
+  "Body text": "Основной текст",
+  "Fancy": "Декоративные",
+  "Script & calligraphy": "Рукописные и каллиграфия",
 };

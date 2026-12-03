@@ -747,4 +747,12 @@ export const tr: Record<string, string> = {
   "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?": "{n} Type 1 yazı tipi içe aktarılmak üzere OpenType'a dönüştürülecek. Dönüştürme anahatları ve adları korur, ancak hinting'i kaybeder; bu yüzden metin ekranda daha az keskin görünebilir. Dönüştürülsün mü?",
   "Convert": "Dönüştür",
   "Skip them": "Atla",
+  "Projects": "Projeler",
+  "Brand identity": "Marka kimliği",
+  "Web & screens": "Web ve ekranlar",
+  "To try": "Denenecekler",
+  "Headings": "Başlıklar",
+  "Body text": "Gövde metni",
+  "Fancy": "Süslü",
+  "Script & calligraphy": "El yazısı ve kaligrafi",
 };

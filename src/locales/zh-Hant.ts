@@ -747,4 +747,12 @@ export const zhHant: Record<string, string> = {
   "{n} Type 1 fonts will be converted to OpenType to be imported. The conversion keeps the outlines and the names, but drops the hints, so the text may look less sharp on screen. Convert them?": "將把 {n} 個 Type 1 字體轉換為 OpenType 以便匯入。轉換會保留外框和名稱，但會遺失 hinting，因此文字在螢幕上可能顯得不夠清晰。要轉換嗎？",
   "Convert": "轉換",
   "Skip them": "略過",
+  "Projects": "專案",
+  "Brand identity": "品牌形象",
+  "Web & screens": "網頁與螢幕",
+  "To try": "待試用",
+  "Headings": "標題",
+  "Body text": "內文",
+  "Fancy": "裝飾體",
+  "Script & calligraphy": "手寫與書法",
 };

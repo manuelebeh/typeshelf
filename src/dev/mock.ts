@@ -460,6 +460,7 @@ const commands: Record<string, (a: any) => unknown> = {
     libraries.push({ id, name, path, current: false, connected: true });
     show(id);
   },
+  localize_defaults: () => 0,
   open_library: () => ({ duplicateOf: null }),
   switch_library: ({ id }: { id: string }) => show(id),
   move_library: ({ id, parent }: { id: string; parent: string }) =>

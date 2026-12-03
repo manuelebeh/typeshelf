@@ -1,6 +1,6 @@
 //! Which libraries this computer knows and how one gets opened.
 
-use super::{default_ops, manifest, OpenLibrary, Opener};
+use super::{default_ops_in, manifest, OpenLibrary, Opener};
 use crate::activation::Activator;
 use crate::db::Db;
 use crate::machine::{self, KnownLibrary, MachineDb};
@@ -64,11 +64,19 @@ pub fn faces_elsewhere(data_dir: &Path, machine: &MachineDb, open: &str) -> R<Ve
 
 /// Writes a new package, with the default collections and tags, and opens it.
 pub fn create(data_dir: &Path, machine: &MachineDb, root: &Path, now: i64) -> R<OpenLibrary> {
+    create_named(data_dir, machine, root, now, &Default::default())
+}
+
+/// The same, naming the default collections and tags in the interface's language.
+pub fn create_named(data_dir: &Path, machine: &MachineDb, root: &Path, now: i64, names: &Names) -> R<OpenLibrary> {
     OpenLibrary::create_package(root, &machine.device_name()?, now)?;
     let library = open_at(data_dir, machine, root, now)?;
-    library.lock().commit(default_ops(now))?;
+    library.lock().commit(default_ops_in(now, names))?;
     Ok(library)
 }
+
+/// English name → name in the language of the interface.
+pub type Names = std::collections::BTreeMap<String, String>;
 
 /// A known library whose folder is missing, shown from its cache.
 fn open_offline(data_dir: &Path, machine: &MachineDb, known: &KnownLibrary) -> R<OpenLibrary> {
