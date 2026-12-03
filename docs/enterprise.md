@@ -22,7 +22,7 @@ policy when it starts: restart it after a change.
 | `blockWebFonts` | yes/no | Keep web-font folders and browser caches out |
 | `trayKeep` | yes/no | Keep Typeshelf in the menu bar when the window is closed (needs the menu bar icon) |
 | `fontFormat` | `any`, `otf` or `ttf` | Preferred format of a font that exists in several |
-| `language` | `auto`, `en` or `fr` | Language of the interface |
+| `language` | `auto`, or a language code: `en`, `fr`, `de`, `es-ES`, `es-419`, `it`, `nl`, `pl`, `pt-BR`, `tr`, `ru`, `uk`, `ja`, `ko`, `zh-Hans`, `zh-Hant` | Language of the interface |
 
 Yes/no accepts `true`/`false`, `1`/`0` and `yes`/`no`. A value that is not valid for its key, and
 any other key, is ignored.
