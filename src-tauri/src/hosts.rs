@@ -163,23 +163,25 @@ function run() {
   const a = Application("Microsoft PowerPoint");
   const p = a.activePresentation;
   try { add(nm(a.activeWindow.selection.textRange.font)); } catch (e) {}
-  try {
-    const slides = p.slides();
-    for (let i = 0; i < Math.min(slides.length, 60); i++) {
-      let shapes = [];
-      try { shapes = slides[i].shapes(); } catch (e) {}
-      for (let j = 0; j < Math.min(shapes.length, 40); j++) {
-        try { add(nm(shapes[j].textFrame.textRange.font)); } catch (e) {}
+  // The shapes are reached by their index: the references `shapes()` hands back do not resolve here.
+  const count = (list) => { try { return list().length; } catch (e) { return 0; } };
+  const slides = Math.min(count(p.slides), 60);
+  for (let i = 0; i < slides; i++) {
+    const s = p.slides[i];
+    for (const kind of ["shapes", "placeHolders"]) {
+      const n = Math.min(count(s[kind]), 40);
+      for (let j = 0; j < n; j++) {
+        try { add(nm(s[kind][j].textFrame.textRange.font)); } catch (e) {}
       }
     }
-  } catch (e) {}
+  }
   return done(p.name());
 }"#;
 
 const POWERPOINT_APPLY: &str = r#"
 function run(argv) {
   const a = Application("Microsoft PowerPoint");
-  a.activeWindow.selection.textRange.font.name = argv[0];
+  a.activeWindow.selection.textRange.font.fontName = argv[0];
   return "ok";
 }"#;
 

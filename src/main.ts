@@ -5533,21 +5533,29 @@ function wire() {
   });
   globalKey.addEventListener("click", () => {
     globalKey.textContent = t("Press the keys…");
+    // The one in force would be taken by the system before the window hears it: it is let go meanwhile.
+    void api.globalShortcutSet(null).catch(() => {
+      /* nothing was registered */
+    });
     const capture = async (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      if (e.key === "Escape") {
-        window.removeEventListener("keydown", capture, true);
-        void configureGlobalShortcut();
-        return;
-      }
+      if (e.key === "Escape") return stop();
       const combo = accelerator(e);
       if (!combo) return;
       window.removeEventListener("keydown", capture, true);
+      settingsDialog.removeEventListener("close", stop);
       await configureGlobalShortcut(combo);
       void configureGlobalShortcut();
     };
+    // Escape, or the dialog closing, gives the previous shortcut back.
+    const stop = () => {
+      window.removeEventListener("keydown", capture, true);
+      settingsDialog.removeEventListener("close", stop);
+      void configureGlobalShortcut();
+    };
     window.addEventListener("keydown", capture, true);
+    settingsDialog.addEventListener("close", stop);
   });
   $("#reveal-library").addEventListener("click", () => {
     if (state.lib) revealItemInDir(state.lib.root).catch((e) => toast(String(e), true));
