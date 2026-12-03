@@ -58,13 +58,20 @@ impl Host {
         }
     }
 
-    /// What tells it is in front: its bundle identifier, or its program's name on Windows.
-    fn id(&self) -> &'static str {
-        if cfg!(windows) {
-            self.exe
-        } else {
-            self.bundle
+    /// Every identifier the application goes by: the iWork ones were renamed (`com.apple.Pages`) in
+    /// the "Creator Studio" releases, which still answer to the same scripts.
+    fn bundles(&self) -> &[&'static str] {
+        match self.bundle {
+            "com.apple.iWork.Pages" => &["com.apple.iWork.Pages", "com.apple.Pages"],
+            "com.apple.iWork.Keynote" => &["com.apple.iWork.Keynote", "com.apple.Keynote"],
+            "com.apple.iWork.Numbers" => &["com.apple.iWork.Numbers", "com.apple.Numbers"],
+            _ => std::slice::from_ref(&self.bundle),
         }
+    }
+
+    /// Whether `front` (what `frontmost` found) is this application.
+    fn is_front(&self, front: Option<&str>) -> bool {
+        front.is_some_and(|f| if cfg!(windows) { f == self.exe } else { self.bundles().contains(&f) })
     }
 
     fn supported(&self) -> bool {
@@ -259,7 +266,7 @@ function run() {
     for (let i = 0; i < Math.min(sheets.length, 20); i++) {
       let tables = [];
       try { tables = sheets[i].tables(); } catch (e) {}
-      for (let j = 0; j < Math.min(tables.length, 10); j++) { try { add(nm(tables[j].cellRange)); } catch (e) {} }
+      for (let j = 0; j < Math.min(tables.length, 10); j++) { try { add(tables[j].cellRange.fontName()); } catch (e) {} }
       let items = [];
       try { items = sheets[i].textItems(); } catch (e) {}
       for (let j = 0; j < Math.min(items.length, 40); j++) { try { add(nm(items[j].objectText)); } catch (e) {} }
@@ -275,7 +282,7 @@ function run(argv) {
   const sheet = d.activeSheet();
   const range = sheet.tables().map((t) => { try { return t.selectionRange(); } catch (e) { return null; } }).find((r) => r);
   if (!range) throw new Error("Nothing is selected");
-  range.font = argv[0];
+  range.fontName = argv[0];
   return "ok";
 }"#;
 
@@ -492,9 +499,11 @@ fn capture(program: &str, args: &[&str], env: &[(&str, &str)], timeout: Duration
 
 #[cfg(target_os = "macos")]
 fn running(host: &Host) -> bool {
-    capture("lsappinfo", &["find", &format!("bundleid={}", host.bundle)], &[], Duration::from_secs(3))
-        .map(|o| parse_found(&o))
-        .unwrap_or(false)
+    host.bundles().iter().any(|bundle| {
+        capture("lsappinfo", &["find", &format!("bundleid={bundle}")], &[], Duration::from_secs(3))
+            .map(|o| parse_found(&o))
+            .unwrap_or(false)
+    })
 }
 
 #[cfg(windows)]
@@ -624,7 +633,7 @@ pub fn start(app: AppHandle) {
                     *seen = Seen::default();
                     continue;
                 }
-                tick(&app, host, seen, front.as_deref() == Some(host.id()));
+                tick(&app, host, seen, host.is_front(front.as_deref()));
             }
         }
     });
