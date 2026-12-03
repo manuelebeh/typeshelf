@@ -31,7 +31,12 @@ const KEYS: &[(&str, Kind)] = &[
     ("blockWebFonts", Kind::Bool),
     ("trayKeep", Kind::Bool),
     ("fontFormat", Kind::Choice(&["any", "otf", "ttf"])),
-    ("language", Kind::Choice(&["auto", "en", "fr"])),
+    (
+        "language",
+        Kind::Choice(&[
+            "auto", "en", "fr", "de", "es-ES", "es-419", "it", "nl", "pl", "pt-BR", "tr", "ru", "uk", "ja", "ko", "zh-Hans", "zh-Hant",
+        ]),
+    ),
 ];
 
 /// The value in the form the window stores it ("true", "false", or the choice), when valid for the key.
@@ -192,6 +197,14 @@ mod tests {
             assert_eq!(normalize("google", no).as_deref(), Some("false"));
         }
         assert_eq!(normalize("google", "maybe"), None);
+    }
+
+    #[test]
+    fn every_language_of_the_interface_can_be_imposed() {
+        for code in ["de", "es-419", "pt-BR", "zh-Hans", "zh-Hant", "ja", "auto"] {
+            assert_eq!(normalize("language", code).as_deref(), Some(code));
+        }
+        assert_eq!(normalize("language", "xx"), None);
     }
 
     #[test]
