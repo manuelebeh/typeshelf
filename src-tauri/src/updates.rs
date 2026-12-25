@@ -83,3 +83,42 @@ pub async fn update_install(app: AppHandle, pending: State<'_, Pending>, on_prog
     update.install(bytes).map_err(|e| e.to_string())?;
     app.restart()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    #[test]
+    fn a_development_build_never_replaces_itself() {
+        assert!(!can_install());
+    }
+
+    /// The names `src/api.ts` reads.
+    #[test]
+    fn the_interface_gets_the_fields_it_expects() {
+        let info = UpdateInfo {
+            version: "1.2.0".into(),
+            current_version: "1.1.0".into(),
+            notes: None,
+            date: Some(1_700_000_000),
+            can_install: true,
+        };
+        assert_eq!(
+            serde_json::to_value(info).unwrap(),
+            json!({ "version": "1.2.0", "currentVersion": "1.1.0", "notes": null, "date": 1_700_000_000, "canInstall": true })
+        );
+        assert_eq!(serde_json::to_value(Progress { done: 5, total: None }).unwrap(), json!({ "done": 5, "total": null }));
+    }
+
+    /// What makes an update trustworthy is in the configuration: a key, a signature bound to the version, and one address.
+    #[test]
+    fn updates_are_signed_and_come_from_this_repository() {
+        let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let updater = &config["plugins"]["updater"];
+        assert!(updater["pubkey"].as_str().is_some_and(|key| !key.is_empty()));
+        assert_eq!(updater["requireSignedVersion"], json!(true));
+        assert_eq!(updater["endpoints"], json!([concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest/download/latest.json")]));
+        assert_eq!(updater.get("dangerousInsecureTransportProtocol"), None);
+    }
+}

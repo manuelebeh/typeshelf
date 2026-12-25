@@ -33,11 +33,12 @@ npm run tauri dev
 1. Fork the repository and create a branch from `main`.
 2. Keep the change focused. One fix or feature per pull request.
 3. Add or update tests in `src-tauri/src` when you change backend logic. Rules that decide what is shown, matched or activated should be functions that can be tested without touching the real system.
-4. Run the checks below.
+4. Run the checks below, or all of them at once with `./test.sh` (macOS and Linux).
 5. Open a pull request that explains what changed and why. Screenshots help for UI changes.
 
 ```bash
 npm run build                                       # TypeScript check and frontend build
+npm run i18n:check                                  # every text has its French entry
 cd src-tauri
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
@@ -54,13 +55,13 @@ Follow [Conventional Commits](https://www.conventionalcommits.org/):
 <type>(<scope>): <short summary in the imperative>
 ```
 
-Types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `style`, `build`, `ci`, `chore`. Scopes in use: `ui`, `library`, `activation`, `google-fonts`, `plugin-api`, `photoshop`, `illustrator`, `after-effects`, `indesign`, `sketch`, `figma`. Keep commits small and each one buildable. CI checks the messages of every pull request with commitlint.
+Types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `style`, `build`, `ci`, `chore`. Scopes in use: `ui`, `library`, `activation`, `google-fonts`, `plugin-api`, `photoshop`, `illustrator`, `after-effects`, `indesign`, `sketch`, `figma`. Keep commits small and each one buildable. CI checks the messages of every pull request with commitlint; run `git config core.hooksPath tools/git-hooks` once to have them checked as you commit.
 
 ## Code guidelines
 
 - Match the style of the surrounding code: naming, comment density and idioms.
 - `src-tauri/src` holds the Rust backend. Anything specific to an operating system lives in `activation/` behind the same functions for macOS, Windows and Linux.
-- `src` holds the interface, in plain TypeScript without a framework. Text on screen is in French.
+- `src` holds the interface, in plain TypeScript without a framework. Text on screen is written in English in the code and translated in `src/locales` (see [docs/translating.md](docs/translating.md)); a French entry is required.
 - Comments explain why, not what.
 - Prefer commas, colons or parentheses to long dashes in text and comments.
 

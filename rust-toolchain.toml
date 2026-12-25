@@ -1,0 +1,5 @@
+# The version of both workflows (ci.yml and release.yml): change the three together.
+# Without it, a newer clippy in CI refuses what passes here.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

@@ -2,11 +2,18 @@
 
 ## What changed
 
+## Done when
+
+<!-- What someone can observe, and the proof: a command and its output, a screenshot, a test. -->
+
+| Result | Proof |
+|---|---|
+| | |
+
 ## Testing
 
-- [ ] `npm run build`
-- [ ] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` in `src-tauri`
-- [ ] `npm run plugins:sync` run and the copies committed (if `plugins/shared` changed)
+- [ ] `./test.sh` (or, on Windows, the commands of CONTRIBUTING.md)
+- [ ] No existing test was changed to make it pass, or the reason is above
 - [ ] Tried in the app, or in the plugin's application (say which version)
 - [ ] The local API still refuses web pages and foreign hosts (if `plugin_api.rs` changed, see CONTRIBUTING.md › Safety rules)
 

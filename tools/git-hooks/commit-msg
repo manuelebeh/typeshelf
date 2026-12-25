@@ -1,0 +1,8 @@
+#!/bin/sh
+# The check CI makes on every commit message. Turn it on once per clone:
+#   git config core.hooksPath tools/git-hooks
+if [ ! -x node_modules/.bin/commitlint ]; then
+  echo "commit-msg: message not checked, run npm ci first" >&2
+  exit 0
+fi
+exec node_modules/.bin/commitlint --edit "$1"
