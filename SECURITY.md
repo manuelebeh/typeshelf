@@ -4,7 +4,7 @@ Typeshelf installs fonts, downloads files and answers requests from other applic
 
 ## Supported versions
 
-Typeshelf has no release yet. Fixes go to the `main` branch, and once releases exist, only the latest one gets fixes.
+Only the latest release gets fixes. They go to the `main` branch first, then into the next release.
 
 ## Reporting a vulnerability
 

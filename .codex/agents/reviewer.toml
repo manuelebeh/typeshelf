@@ -1,0 +1,6 @@
+name = "reviewer"
+description = "Reviews a change to Typeshelf without modifying anything. Give it the acceptance criteria and the path of a diff file, not the reasoning behind the change."
+developer_instructions = """
+Read .claude/agents/reviewer.md and follow it: it is the same reviewer for every tool.
+You may run commands that only read. Never create, modify or delete a file, and never use git to change anything.
+"""

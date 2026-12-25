@@ -355,7 +355,8 @@ mod tests {
         assert_eq!(inside, FileRef::Inside { rel: "Fonts/Inter/a.ttf".into() });
         assert_eq!(inside.resolve(Path::new("/else")), Path::new("/else").join("Fonts").join("Inter").join("a.ttf"));
         let escape = FileRef::Inside { rel: "../../etc/passwd".into() };
-        assert!(escape.resolve(root).starts_with(root));
+        // The exact path: `starts_with` alone would accept `root/../../etc/passwd`.
+        assert_eq!(escape.resolve(root), root.join("etc").join("passwd"));
         let outside = FileRef::new(root, "d", Path::new("/Library/Fonts/x.ttf"), true);
         assert_eq!(outside, FileRef::Outside { abs: "/Library/Fonts/x.ttf".into(), dev: "d".into(), system: true });
     }
