@@ -33,7 +33,7 @@ npm run tauri dev
 1. Fork the repository and create a branch from `main`.
 2. Keep the change focused. One fix or feature per pull request.
 3. Add or update tests in `src-tauri/src` when you change backend logic. Rules that decide what is shown, matched or activated should be functions that can be tested without touching the real system.
-4. Run the checks below.
+4. Run the checks below, or all of them at once with `./test.sh` (macOS and Linux).
 5. Open a pull request that explains what changed and why. Screenshots help for UI changes.
 
 ```bash

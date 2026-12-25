@@ -6,11 +6,9 @@ What the code does not tell you. For contributors in general, see [CONTRIBUTING.
 
 Run `cargo` from `src-tauri/`, and `npm ci` once in a fresh checkout.
 
+- What CI checks on this system, except activating a real font: `./test.sh` from the root. Prints only failures, takes a few seconds once built.
 - One test: `cargo test --lib plugin_api::tests::refuses_web_pages_and_foreign_hosts`
-- All tests: `cargo test`
-- Lint: `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`
-- Interface: `npm run build` (type-check included) and `npm run i18n:check`
-- Commit messages, checked by CI: `npx commitlint --from main --to HEAD`
+- Commit messages, not in `test.sh` but checked by CI: `npx commitlint --from main --to HEAD`
 
 ## Do not run without asking
 
