@@ -38,6 +38,7 @@ npm run tauri dev
 
 ```bash
 npm run build                                       # TypeScript check and frontend build
+npm run i18n:check                                  # every text has its French entry
 cd src-tauri
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
@@ -60,7 +61,7 @@ Types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `style`, `build`, `ci`
 
 - Match the style of the surrounding code: naming, comment density and idioms.
 - `src-tauri/src` holds the Rust backend. Anything specific to an operating system lives in `activation/` behind the same functions for macOS, Windows and Linux.
-- `src` holds the interface, in plain TypeScript without a framework. Text on screen is in French.
+- `src` holds the interface, in plain TypeScript without a framework. Text on screen is written in English in the code and translated in `src/locales` (see [docs/translating.md](docs/translating.md)); a French entry is required.
 - Comments explain why, not what.
 - Prefer commas, colons or parentheses to long dashes in text and comments.
 

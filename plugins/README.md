@@ -44,7 +44,7 @@ permanent; a collection holding other styles is left alone). A font installed on
 touched: the difference is only shown. The versions are those the libraries keep: import the other
 one into any of them.
 
-The panels follow the system language (English, or French on a French system).
+The panels follow the system language, in the languages of the app, with English as the fallback.
 
 | Folder           | Application                       | Technology                    |
 | ---------------- | --------------------------------- | ----------------------------- |

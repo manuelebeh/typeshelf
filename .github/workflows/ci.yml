@@ -8,8 +8,9 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same pull request makes the running check pointless. On main every merge keeps its own run,
-# so a result is never lost to the next merge.
+# A newer push to the same pull request makes the running check pointless. On main a running
+# check always finishes, but GitHub keeps only one waiting run per group: merges in quick succession cancel the ones
+# in between, and the last one is always checked.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
