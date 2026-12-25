@@ -37,6 +37,10 @@ To look at the interface, use `npm run dev` (port 1420, demo data).
 
 None is required. `TYPESHELF_TEST_FONTS` (end-to-end test, see the README) and `TYPESHELF_WEBFONTS` (ignored WOFF test) each name a folder of fonts.
 
+## Working on a change
+
+Follow the `change` skill (`.agents/skills/change/SKILL.md`) for anything larger than a one-line fix. It ends with a review by the `reviewer` agent.
+
 ## Done means
 
 - The commands above pass, and you show their output.

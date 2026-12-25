@@ -18,3 +18,4 @@ src-tauri/gen/
 # Coding agents: per-machine state
 .claude/settings.local.json
 .claude/worktrees/
+/review.diff
