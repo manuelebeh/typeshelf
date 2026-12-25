@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": [
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Read(**/*.key)",
+      "Read(**/*.pem)",
+      "Read(**/*.p12)",
+      "Read(**/*.pfx)",
+      "Read(~/Library/Application Support/dev.typeshelf.app/figma-token)",
+      "Edit(~/Library/Application Support/dev.typeshelf.app/**)",
+      "Bash(git push --force*)",
+      "Bash(git push -f*)",
+      "Bash(git push * --force*)",
+      "Bash(git push * -f*)",
+      "Bash(git reset --hard*)",
+      "Bash(git clean *)",
+      "Bash(git add -A*)",
+      "Bash(git add --all*)",
+      "Bash(git add .)"
+    ],
+    "ask": [
+      "Bash(rm -r*)",
+      "Bash(rm -f*)",
+      "Bash(rm * -r*)",
+      "Bash(npm run tauri dev*)",
+      "Bash(npm run tauri -- dev*)",
+      "Bash(npx tauri dev*)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "excludedCommands": ["gh *"],
+    "filesystem": {
+      "allowWrite": ["~/.cargo", "~/.npm"]
+    },
+    "network": {
+      "allowLocalBinding": true,
+      "allowedDomains": ["registry.npmjs.org", "index.crates.io", "static.crates.io", "crates.io", "github.com"]
+    }
+  }
+}

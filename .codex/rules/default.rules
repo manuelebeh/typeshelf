@@ -1,0 +1,38 @@
+prefix_rule(
+    pattern = ["git", "push", ["--force", "-f", "--force-with-lease"]],
+    decision = "forbidden",
+    justification = "Never force push. Push a new commit instead.",
+    match = ["git push --force", "git push -f origin main"],
+    not_match = ["git push origin main"],
+)
+
+prefix_rule(
+    pattern = ["git", "reset", "--hard"],
+    decision = "forbidden",
+    justification = "Loses uncommitted work. Ask the user.",
+    match = ["git reset --hard HEAD~1"],
+    not_match = ["git reset HEAD src/main.ts"],
+)
+
+prefix_rule(
+    pattern = ["git", "clean"],
+    decision = "forbidden",
+    justification = "Deletes untracked files for good. Ask the user.",
+    match = ["git clean -fd"],
+)
+
+prefix_rule(
+    pattern = ["git", "add", ["-A", "--all", "."]],
+    decision = "forbidden",
+    justification = "Private notes stay untracked in docs/. Stage explicit paths.",
+    match = ["git add -A", "git add ."],
+    not_match = ["git add src/main.ts"],
+)
+
+prefix_rule(
+    pattern = ["rm", ["-r", "-rf", "-fr", "-R", "-f"]],
+    decision = "prompt",
+    justification = "Recursive or forced deletion needs the user's approval.",
+    match = ["rm -rf dist"],
+    not_match = ["rm notes.txt"],
+)

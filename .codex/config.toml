@@ -1,0 +1,16 @@
+# Loaded only once this project is trusted in Codex.
+default_permissions = "typeshelf"
+
+[permissions.typeshelf]
+extends = ":workspace"
+
+[permissions.typeshelf.filesystem]
+"~/Library/Application Support/dev.typeshelf.app/figma-token" = "deny"
+
+[permissions.typeshelf.filesystem.":workspace_roots"]
+"**/.env" = "deny"
+"**/.env.*" = "deny"
+"**/*.key" = "deny"
+"**/*.pem" = "deny"
+"**/*.p12" = "deny"
+"**/*.pfx" = "deny"

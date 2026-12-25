@@ -8,3 +8,13 @@ src-tauri/gen/
 *.log
 .env
 .env.*
+
+# Keys and certificates: the README has you create typeshelf.key
+*.key
+*.pem
+*.p12
+*.pfx
+
+# Coding agents: per-machine state
+.claude/settings.local.json
+.claude/worktrees/
