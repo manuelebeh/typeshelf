@@ -8,7 +8,7 @@ Run `cargo` from `src-tauri/`, and `npm ci` once in a fresh checkout.
 
 - What CI checks on this system, except activating a real font: `./test.sh` from the root. Prints only failures, takes a few seconds once built.
 - One test: `cargo test --lib plugin_api::tests::refuses_web_pages_and_foreign_hosts`
-- Commit messages, not in `test.sh` but checked by CI: `npx commitlint --from main --to HEAD`
+- Commit messages, not in `test.sh` but checked by CI: `npx commitlint --from main --to HEAD`. To check each one as you commit, once per clone: `git config core.hooksPath tools/git-hooks`.
 
 ## Do not run without asking
 
@@ -19,7 +19,7 @@ To look at the interface, use `npm run dev` (port 1420, demo data).
 
 ## Traps
 
-- A Tauri command lives in three places: `generate_handler!` in `src-tauri/src/lib.rs`, `src/api.ts` and `src/dev/mock.ts`. Forget the mock and only the browser demo breaks, at run time.
+- A Tauri command lives in three places: `generate_handler!` in `src-tauri/src/lib.rs`, `src/api.ts` and `src/dev/mock.ts`. `test.sh` compares the three.
 - `panel-core.js`, `panel.css` and `cep.js` in each plugin, and `plugins/figma/ui.html`, are copies. Edit `plugins/shared/`, then run `npm run plugins:sync`.
 - `Op` in `library/journal.rs` is a file format shared between computers. Never rename or change an existing one, and a new one makes the library read-only in earlier versions. See [ADR 1](docs/adr/0001-append-only-journals.md).
 - Windows and Linux code (`#[cfg]`) does not compile on a Mac: only CI checks it. Say so when you change it.

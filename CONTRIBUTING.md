@@ -55,7 +55,7 @@ Follow [Conventional Commits](https://www.conventionalcommits.org/):
 <type>(<scope>): <short summary in the imperative>
 ```
 
-Types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `style`, `build`, `ci`, `chore`. Scopes in use: `ui`, `library`, `activation`, `google-fonts`, `plugin-api`, `photoshop`, `illustrator`, `after-effects`, `indesign`, `sketch`, `figma`. Keep commits small and each one buildable. CI checks the messages of every pull request with commitlint.
+Types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `style`, `build`, `ci`, `chore`. Scopes in use: `ui`, `library`, `activation`, `google-fonts`, `plugin-api`, `photoshop`, `illustrator`, `after-effects`, `indesign`, `sketch`, `figma`. Keep commits small and each one buildable. CI checks the messages of every pull request with commitlint; run `git config core.hooksPath tools/git-hooks` once to have them checked as you commit.
 
 ## Code guidelines
 

@@ -7,7 +7,9 @@ cd "$(dirname "$0")" || exit 2
 [ -x node_modules/.bin/tsc ] || { echo "test.sh: run npm ci first" >&2; exit 2; }
 command -v cargo >/dev/null || { echo "test.sh: cargo not found" >&2; exit 2; }
 
-work=$(mktemp -d) || exit 2
+# With a template: without one, macOS ignores TMPDIR, which a sandbox may impose. Not named after the app: it
+# skips the fonts of folders called typeshelf…, and a test would fail.
+work=$(mktemp -d "${TMPDIR:-/tmp}/checks.XXXXXX") || exit 2
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/failed" "$work/tmp"
 
@@ -40,6 +42,8 @@ rust_tests() { in_rust env TMPDIR="$work/tmp" cargo test --quiet; }
 
 check build build &
 check translations node tools/check-i18n.mjs &
+check commands node tools/check-commands.mjs &
+check hooks node --test tools/hooks/block-commands.test.mjs &
 check plugin-copies plugin_copies &
 check plugin-syntax plugin_syntax &
 check rust-format in_rust cargo fmt --check &

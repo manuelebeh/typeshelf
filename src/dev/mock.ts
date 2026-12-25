@@ -504,6 +504,9 @@ const commands: Record<string, (a: any) => unknown> = {
     for (const p of paths) scope === "none" ? delete activation[p] : (activation[p] = scope);
     return [];
   },
+  // The demo keeps one state per file, so every style of a collection goes together.
+  set_faces_activation: ({ faces, scope }: { faces: { path: string; faceIndex: number }[]; scope: Scope }) =>
+    commands.set_activation({ paths: faces.map((f) => f.path), scope }),
   set_starred: ({ family, starred }: { family: string; starred: boolean }) =>
     familyFaces([family]).forEach((f) => (f.starred = starred)),
   set_note: ({ family, note }: { family: string; note: string }) => {
