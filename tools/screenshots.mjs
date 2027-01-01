@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const DEV_URL = process.env.TYPESHELF_DEV_URL ?? "http://localhost:5173/";
+const DEV_URL = process.env.TYPESHELF_DEV_URL ?? "http://localhost:1420/";
 const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const OUT = new URL("../docs/screenshots/", import.meta.url).pathname;
 const PORT = 9333;
