@@ -33,7 +33,10 @@ body:
         - Photoshop plugin
         - Illustrator plugin
         - After Effects plugin
+        - InDesign or InCopy plugin
+        - Premiere Pro plugin
         - Sketch plugin
+        - Figma plugin
     validations:
       required: true
   - type: input
